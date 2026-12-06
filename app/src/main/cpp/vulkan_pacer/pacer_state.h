@@ -8,7 +8,7 @@
 #include <time.h>
 #include <unistd.h>
 
-namespace winlite::pacer {
+namespace vulkan_pacer {
 
 inline constexpr int64_t NanosecondsPerSecond = 1000000000;
 inline constexpr int64_t NanosecondsPerMillisecond = 1000000;
@@ -103,4 +103,4 @@ inline int EffectiveLimit(int requested, int dxvkLimit) {
     return requested > 0 ? std::min(requested, dxvkLimit) : dxvkLimit;
 }
 
-} // namespace winlite::pacer
+} // namespace vulkan_pacer

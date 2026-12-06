@@ -16,36 +16,44 @@ import java.util.Arrays;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-public final class WinLiteVulkanPacer {
-    public static final String EXTRA_ENABLED = "winliteVulkanPacer";
-    private static final String ENABLE = "WINLITE_ENABLE_VULKAN_PACER";
-    private static final String STATE = "WINLITE_VULKAN_PACER_STATE";
+public final class VulkanPacer {
+    public static final String EXTRA_ENABLED = "vulkanPacer";
+    private static final String LEGACY_EXTRA_ENABLED = "winliteVulkanPacer";
+    private static final String ENABLE = "ENABLE_VULKAN_PACER";
+    private static final String STATE = "VULKAN_PACER_STATE";
     private static final String IMPLICIT_PATH = "VK_ADD_IMPLICIT_LAYER_PATH";
-    private static final String LIBRARY = "libVkLayer_winlite_vulkan_pacer.so";
-    private static final String MANIFEST = "WinLiteVulkanPacer.json";
+    private static final String LIBRARY = "libVkLayer_vulkan_pacer.so";
+    private static final String MANIFEST = "VulkanPacer.json";
     private static final String DXVK_FRAME_RATE = "DXVK_FRAME_RATE";
     private static final String DXVK_CONFIG = "DXVK_CONFIG";
     private static final Pattern DXVK_LIMIT = Pattern.compile(
             "(?im)(^|;)\\h*(?:dxgi|d3d9)\\.maxFrameRate\\h*=\\h*(\\d+)\\h*(?=;|$)");
 
-    private WinLiteVulkanPacer() {}
+    private VulkanPacer() {}
 
     public static boolean isEnabled(Container container, Shortcut shortcut) {
-        String fallback = container == null ? "0" : container.getExtra(EXTRA_ENABLED, "0");
-        return "1".equals(shortcut == null ? fallback : shortcut.getExtra(EXTRA_ENABLED, fallback));
+        String fallback = container == null ? "0" : container.getExtra(
+                EXTRA_ENABLED, container.getExtra(LEGACY_EXTRA_ENABLED, "0"));
+        return "1".equals(shortcut == null ? fallback : shortcut.getExtra(
+                EXTRA_ENABLED, shortcut.getExtra(LEGACY_EXTRA_ENABLED, fallback)));
     }
 
     public static void configure(Context context, ImageFs imageFs, Container container, Shortcut shortcut,
                                  NativeX11View view, EnvVars env) {
         env.remove(ENABLE);
         env.remove(STATE);
+        File layerDir = new File(imageFs.getShareDir(), "vulkan/implicit_layer.d");
+        // Remove the previous manifest so only the renamed layer can be discovered.
+        File oldManifest = new File(layerDir, "WinLiteVulkanPacer.json");
+        if (!oldManifest.exists() || oldManifest.delete()) {
+            new File(imageFs.getLibDir(), "libVkLayer_winlite_vulkan_pacer.so").delete();
+        }
         if (!isEnabled(container, shortcut)) return;
 
-        File layerDir = new File(imageFs.getShareDir(), "vulkan/implicit_layer.d");
         File state = null;
         try {
             installLayer(context, imageFs, layerDir);
-            state = File.createTempFile("winlite-pacer-", ".state", imageFs.getTmpDir());
+            state = File.createTempFile("vulkan-pacer-", ".state", imageFs.getTmpDir());
 
             // Transfer a configured DXVK cap to the same limiter as the sidebar cap.
             // Keep unrelated DXVK options, including the driver's frame-latency setting.
@@ -78,7 +86,7 @@ public final class WinLiteVulkanPacer {
             env.put(ENABLE, "1");
         } catch (IOException e) {
             if (state != null) state.delete();
-            Log.w("WinLiteVulkanPacer", "Could not enable the Vulkan pacer", e);
+            Log.w("VulkanPacer", "Could not enable the Vulkan pacer", e);
         }
     }
 
@@ -87,7 +95,7 @@ public final class WinLiteVulkanPacer {
         File library = new File(imageFs.getLibDir(), LIBRARY);
         Files.createDirectories(library.getParentFile().toPath());
         Files.createDirectories(layerDir.toPath());
-        File staged = File.createTempFile("winlite-pacer-", ".so", library.getParentFile());
+        File staged = File.createTempFile("vulkan-pacer-", ".so", library.getParentFile());
         try {
             Files.copy(source.toPath(), staged.toPath(), StandardCopyOption.REPLACE_EXISTING);
             Files.move(staged.toPath(), library.toPath(),
@@ -101,14 +109,14 @@ public final class WinLiteVulkanPacer {
                 {
                   "file_format_version": "1.1.2",
                   "layer": {
-                    "name": "VK_LAYER_WINLITE_vulkan_pacer",
+                    "name": "VK_LAYER_VULKAN_pacer",
                     "type": "GLOBAL",
-                    "library_path": "../../../lib/libVkLayer_winlite_vulkan_pacer.so",
+                    "library_path": "../../../lib/libVkLayer_vulkan_pacer.so",
                     "api_version": "1.3.0",
                     "implementation_version": "1",
-                    "description": "WinLite Vulkan Pacer",
-                    "enable_environment": { "WINLITE_ENABLE_VULKAN_PACER": "1" },
-                    "disable_environment": { "WINLITE_DISABLE_VULKAN_PACER": "1" }
+                    "description": "Vulkan Pacer",
+                    "enable_environment": { "ENABLE_VULKAN_PACER": "1" },
+                    "disable_environment": { "DISABLE_VULKAN_PACER": "1" }
                   }
                 }
                 """;

@@ -436,7 +436,7 @@
     <string name="audio_api_opensles">OpenSL ES</string>
     <string name="ui_microphone">Microphone</string>
     <string name="ui_renderer">Renderer</string>
-    <string name="ui_winlite_vulkan_pacer" translatable="false">WinLite Vulkan Pacer</string>
+    <string name="ui_vulkan_pacer" translatable="false">Vulkan Pacer</string>
     <string name="ui_present_mode">Present Mode</string>
     <string name="ui_renderer_driver">Renderer Driver</string>
     <string name="ui_bilinear">Bilinear</string>

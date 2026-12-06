@@ -83,7 +83,7 @@ import com.winlator.cmod.core.GpuTurbo
 import com.winlator.cmod.core.ImageUtils
 import com.winlator.cmod.core.AudioOutputSettings
 import com.winlator.cmod.core.StringUtils
-import com.winlator.cmod.core.WinLiteVulkanPacer
+import com.winlator.cmod.core.VulkanPacer
 import com.winlator.cmod.core.WineInfo
 import com.winlator.cmod.core.WineRegistryEditor
 import com.winlator.cmod.core.WineThemeManager
@@ -212,7 +212,7 @@ private class ContainerEditorStateV2(
     var surfaceFormat by mutableStateOf(editing?.getSurfaceFormat() ?: SurfaceFormat.DEFAULT)
     var surfaceUbwc by mutableStateOf(editing?.isSurfaceUbwc() ?: false)
     var perfHint by mutableStateOf(editing?.isPerfHintEnabled() ?: false)
-    var vulkanPacer by mutableStateOf(WinLiteVulkanPacer.isEnabled(editing, null))
+    var vulkanPacer by mutableStateOf(VulkanPacer.isEnabled(editing, null))
 
     var graphicsDriver by mutableStateOf(
         editing?.graphicsDriver ?: if (preferredDriver == DefaultVersion.WRAPPER_ADRENO) {
@@ -477,7 +477,7 @@ internal fun ContainerEditorV2(editId: Int?, onBack: () -> Unit, onCreated: () -
         container.setSurfaceFormat(state.surfaceFormat)
         container.setSurfaceUbwc(state.surfaceUbwc)
         container.putExtra("perfHint", if (state.perfHint) "1" else "0")
-        container.putExtra(WinLiteVulkanPacer.EXTRA_ENABLED, if (state.vulkanPacer) "1" else "0")
+        container.putExtra(VulkanPacer.EXTRA_ENABLED, if (state.vulkanPacer) "1" else "0")
         container.setDXWrapper(state.wrapper)
         container.setDXWrapperConfig(state.wrapperConfig)
         container.setAudioDriver(state.audio)
@@ -567,7 +567,7 @@ internal fun ContainerEditorV2(editId: Int?, onBack: () -> Unit, onCreated: () -
                     .put("surfaceFormat", state.surfaceFormat.id)
                     .put("surfaceUbwc", if (state.surfaceUbwc) "1" else "0")
                     .put("perfHint", if (state.perfHint) "1" else "0")
-                    .put(WinLiteVulkanPacer.EXTRA_ENABLED, if (state.vulkanPacer) "1" else "0")
+                    .put(VulkanPacer.EXTRA_ENABLED, if (state.vulkanPacer) "1" else "0")
                     .apply { state.audioOptions.forEach { (key, value) -> if (value.isNotEmpty()) put(key, value) } }
                     .put(DirectAudioDriver.EXTRA_MIC, if (state.directAudioMic) "1" else "0")
                     .put("openGlDefaultInitialized", if (state.openGlDefaultInitialized) "1" else "0")
@@ -854,7 +854,7 @@ private fun ContainerCategoryV2(
                     s.perfHint = it == "Vulkan perf"
                 }
                 SettingsDivider()
-                SettingToggle(uiStr(R.string.ui_winlite_vulkan_pacer), s.vulkanPacer) { s.vulkanPacer = it }
+                SettingToggle(uiStr(R.string.ui_vulkan_pacer), s.vulkanPacer) { s.vulkanPacer = it }
                 SettingsDivider()
                 SettingChoice(
                     uiStr(R.string.ui_surface_format),

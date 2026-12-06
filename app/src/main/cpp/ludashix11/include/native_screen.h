@@ -11,7 +11,7 @@
 #include <android/native_window.h>
 #include "core/protocol_object.h"
 #include "native_drawable.h"
-#include "winlite_vulkan_pacer/pacer_state.h"
+#include "vulkan_pacer/pacer_state.h"
 
 namespace ludashi::x11 {
 class ClientSession;
@@ -237,8 +237,8 @@ private:
     std::optional<u64> sourceFramesAtLimitChange;
     float magnifierZoom{1.f};
     std::atomic<int> producerLimit{0};
-    winlite::pacer::Mapping pacerMapping;
-    std::atomic<winlite::pacer::State*> pacerState{nullptr};
+    vulkan_pacer::Mapping pacerMapping;
+    std::atomic<vulkan_pacer::State*> pacerState{nullptr};
     int pacerDxvkLimit{};
     std::atomic<float> refresh{60};
     std::vector<u16> randrRates{60};

@@ -60,7 +60,7 @@ bool NativeScreen::EnableVulkanPacer(const char* path, int requestedLimit, int d
 }
 
 void NativeScreen::UpdateFpsLimit(int requestedLimit) {
-    const int bounded = winlite::pacer::EffectiveLimit(requestedLimit, pacerDxvkLimit);
+    const int bounded = vulkan_pacer::EffectiveLimit(requestedLimit, pacerDxvkLimit);
     if (fps != bounded)
         sourceFramesAtLimitChange = frameGenSources.load(std::memory_order_relaxed);
     fps = bounded;

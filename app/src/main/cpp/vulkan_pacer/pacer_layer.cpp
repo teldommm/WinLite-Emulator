@@ -12,7 +12,7 @@
 #define LAYER_EXPORT extern "C" __attribute__((visibility("default")))
 
 namespace {
-using namespace winlite::pacer;
+using namespace vulkan_pacer;
 
 struct Instance {
     VkInstance handle;
@@ -71,7 +71,7 @@ Instance FindInstance(Handle handle) {
 
 class PresentPacer {
 public:
-    PresentPacer() { mapping.Open(std::getenv("WINLITE_VULKAN_PACER_STATE")); }
+    PresentPacer() { mapping.Open(std::getenv("VULKAN_PACER_STATE")); }
 
     int64_t Schedule(Device& device, VkQueue queue, const VkPresentInfoKHR& presentInfo) {
         auto* state = mapping.Get();

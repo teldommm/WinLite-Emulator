@@ -6,6 +6,7 @@
 #include <functional>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <thread>
 #include <android/native_window.h>
 #include "core/protocol_object.h"
@@ -93,7 +94,8 @@ public:
     // Surface changes may block once; never drain the GPU on the Present hot path.
     virtual size_t Drain() = 0;
     virtual NativeAHBMetrics TakeAHBMetrics() { return {}; }
-    virtual void Options(bool fullscreen, bool cursor, int fps, float refresh, float zoom) = 0;
+    virtual void Options(bool fullscreen, bool cursor, int fps, float refresh, float zoom,
+                         std::optional<u64> sourceFramesAtLimitChange) = 0;
     virtual void VisualOptions(const NativeVisualOptions&) {}
     virtual NativeVisualState VisualState() const { return {}; }
 };
@@ -229,6 +231,7 @@ private:
     size_t gpuPending{};
     bool fullscreen{}, cursorVisible{true}, keyboardOffset{};
     int fps{};
+    std::optional<u64> sourceFramesAtLimitChange;
     float magnifierZoom{1.f};
     std::atomic<int> producerLimit{0};
     std::atomic<float> refresh{60};

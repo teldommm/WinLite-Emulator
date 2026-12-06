@@ -1621,10 +1621,15 @@ void VulkanRendererContext::renderFrame() {
 
         // Sample the source count after the native adapter has latched the scene.
         if (useFrameGeneration) {
-            generatedCount = std::min({vkr_wfg_plan(wfg, frameGenCapacity(),
-                frameGenSourceFrames.load(std::memory_order_relaxed), frameGenRefreshRate),
-                frameGenCapacity(), MAX_FRAMEGEN_GENERATIONS});
-            if (!vkr_wfg_needs_history(wfg)) useFrameGeneration = false;
+            const uint64_t sourceFrames = frameGenSourceFrames.load(std::memory_order_relaxed);
+            if (frameGenSourceBoundary && sourceFrames <= *frameGenSourceBoundary) {
+                // This scene was already queued before the source limit changed.
+                useFrameGeneration = false;
+            } else {
+                generatedCount = std::min({vkr_wfg_plan(wfg, frameGenCapacity(),
+                    sourceFrames, frameGenRefreshRate), frameGenCapacity(), MAX_FRAMEGEN_GENERATIONS});
+                if (!vkr_wfg_needs_history(wfg)) useFrameGeneration = false;
+            }
         }
 
         // Pin the draw list before releasing renderMutex: removeWindow may run
@@ -2247,6 +2252,13 @@ void VulkanRendererContext::configureFrameGeneration(bool enabled,
 
 void VulkanRendererContext::setFrameGenerationSourceCount(uint64_t count) {
     frameGenSourceFrames.store(count, std::memory_order_relaxed);
+}
+
+void VulkanRendererContext::setFrameGenerationSourceBoundary(uint64_t count) {
+    std::unique_lock lock(frameMutex);
+    if (frameGenSourceBoundary == count) return;
+    frameGenSourceBoundary = count;
+    vkr_wfg_reset_history(wfg);
 }
 
 bool VulkanRendererContext::isFrameGenerationSupported() const {

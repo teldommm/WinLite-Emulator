@@ -2433,14 +2433,20 @@ void vkr_dis_forget_targets(VkrDis* d) {
     if (d) memset(d->interp_targets, 0, sizeof(d->interp_targets));
 }
 
+void vkr_dis_invalidate_history(VkrDis* d) {
+    if (!d) return;
+    // Keep the slot sequence and descriptor bindings for in-flight work.
+    d->last_generations = 0;
+    d->hist_valid = false;
+    d->prior_valid = false;
+}
+
 void vkr_dis_reset(VkrDis* d) {
     if (!d) return;
+    vkr_dis_invalidate_history(d);
     d->frame_count = 0;
-    d->last_generations = 0;
     d->prev_idx = 0;
     d->next_idx = 0;
     d->active_slot = 0;
     d->hist_parity = 0;
-    d->hist_valid = false;
-    d->prior_valid = false;
 }

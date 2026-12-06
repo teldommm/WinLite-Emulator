@@ -34,7 +34,11 @@ void NativeScreen::UpdateSurface(ANativeWindow* window) {
 void NativeScreen::SetOptions(bool fs, bool visible, int limit, float rate) {
     const int bounded = std::clamp(limit, 0, 1000);
     {
+        // Take the source boundary under the same lock as X11 Present.
+        auto serverLock = server.Lock();
         std::lock_guard lock(state);
+        if (fps != bounded)
+            sourceFramesAtLimitChange = frameGenSources.load(std::memory_order_relaxed);
         fullscreen = fs; cursorVisible = visible; fps = bounded;
         refresh = std::isfinite(rate) ? std::clamp(rate, 24.f, 1000.f) : 60.f;
         producerLimit.store(bounded, std::memory_order_relaxed);
@@ -790,6 +794,7 @@ void NativeScreen::Worker() {
         NativeVisualOptions nextVisual;
         u64 nextVisualRevision{};
         int limit{}; float rate{}, zoom{};
+        std::optional<u64> sourceBoundary;
         {
             std::unique_lock lock(state);
             cv.wait(lock, [&] {
@@ -823,6 +828,7 @@ void NativeScreen::Worker() {
             if (changeVisual) { nextVisual = visualOptions; nextVisualRevision = visualRevision; }
             fs = fullscreen; visible = cursorVisible; limit = fps; rate = refresh;
             zoom = magnifierZoom;
+            sourceBoundary = sourceFramesAtLimitChange;
         }
         bool submitted = false;
         const bool trace = DiagnosticsEnabled();
@@ -841,7 +847,8 @@ void NativeScreen::Worker() {
                 renderer->Surface(std::exchange(nextSurface, nullptr));
                 hasSurface = nextHasSurface;
             }
-            if (changeOptions || changeSurface) renderer->Options(fs, visible, limit, rate, zoom);
+            if (changeOptions || changeSurface)
+                renderer->Options(fs, visible, limit, rate, zoom, sourceBoundary);
             if (changeVisual) {
                 // Settings can replace samplers, swapchain images and fences.
                 // Retire registered frames before invalidating those handles.

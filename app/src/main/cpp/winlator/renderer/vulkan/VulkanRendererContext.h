@@ -3,6 +3,7 @@
 #include <vulkan/vulkan.h>
 #include <array>
 #include <list>
+#include <optional>
 #ifdef LUDASHI_NATIVE_X11
 #include "native_composition.h"
 #include "native_command_cache.h"
@@ -255,6 +256,7 @@ public:
     void generateFrameGeneration(VkCommandBuffer cb, uint32_t generation, uint32_t targetIndex,
                                   VkImage image, VkImageView view);
     void setFrameGenerationSourceCount(uint64_t count);
+    void setFrameGenerationSourceBoundary(uint64_t count);
     bool isFrameGenerationSupported() const;
     bool isFrameGenerationEnabled() const;
     uint64_t getGeneratedFrameCount() const;
@@ -425,6 +427,7 @@ public:
     uint32_t frameGenTargetRate = 0;
     float frameGenFlowScale = 0.70f;
     float frameGenRefreshRate = 0.0f;
+    std::optional<uint64_t> frameGenSourceBoundary;
     std::atomic<uint64_t> frameGenSourceFrames{0};
     std::atomic<uint64_t> frameGenGeneratedFrames{0};
 

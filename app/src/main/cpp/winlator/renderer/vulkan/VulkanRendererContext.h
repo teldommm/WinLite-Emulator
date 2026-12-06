@@ -248,6 +248,7 @@ public:
     void configureFrameGeneration(bool enabled,
                                   int multiplier, int targetRate,
                                   int flowScalePercent, float refreshRate);
+    void restartFrameGenerationPresentation();
     // Engine is selected before enabling and stays fixed for this session.
     bool frameGenerationDeviceSupported() const {
         return wfgDeviceSupported;
@@ -496,6 +497,8 @@ public:
     void createCursorDS();
     void createCmdBufs();
     void createSyncObjects();
+    void rebuildSwapchainResources(bool refreshAcquireSemaphores);
+    void restoreDirectPresentation(bool refreshAcquireSemaphores);
     void cleanupSwapchain();
 
     uint32_t desiredFrameGenGenerations() const;

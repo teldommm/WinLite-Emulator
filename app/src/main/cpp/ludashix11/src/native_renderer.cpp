@@ -82,6 +82,9 @@ public:
         context->configureFrameGeneration(options.frameGen && context->isFrameGenerationSupported(),
             options.multiplier, target, options.flowScale, options.refresh);
     }
+    void RestartFrameGenerationPresentation() override {
+        if (context) context->restartFrameGenerationPresentation();
+    }
     NativeVisualState VisualState() const override {
         if (!context || context->surfaceDetached.load()) return {};
         return {true, context->isFrameGenerationSupported(), context->isFrameGenerationEnabled(),

@@ -339,7 +339,10 @@ void VulkanRendererContext::createInstance() {
 void VulkanRendererContext::createSurface() {
     VkAndroidSurfaceCreateInfoKHR ci{}; ci.sType=VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR;
     ci.window=window;
-    if (vk_.CreateAndroidSurfaceKHR(instance,&ci,nullptr,&surface)!=VK_SUCCESS) throw std::runtime_error("surface");
+    VkSurfaceKHR newSurface = VK_NULL_HANDLE;
+    if (vk_.CreateAndroidSurfaceKHR(instance, &ci, nullptr, &newSurface) != VK_SUCCESS)
+        throw std::runtime_error("surface");
+    surface = newSurface;
 }
 
 void VulkanRendererContext::pickPhysicalDevice() {
@@ -903,6 +906,26 @@ void VulkanRendererContext::createSyncObjects() {
         if (vk_.CreateSemaphore(device,&si,nullptr,&imgAvailSems[i])!=VK_SUCCESS||
             vk_.CreateFence(device,&fi,nullptr,&inFlightFences[i])!=VK_SUCCESS) throw std::runtime_error("sync");
     }
+}
+
+void VulkanRendererContext::rebuildSwapchainResources(bool refreshAcquireSemaphores) {
+    if (surface == VK_NULL_HANDLE) createSurface();
+    if (refreshAcquireSemaphores) {
+        // An acquire can leave a semaphore signaled if its render is abandoned.
+        VkSemaphoreCreateInfo info{};
+        info.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+        for (auto& semaphore : imgAvailSems) {
+            VkSemaphore replacement = VK_NULL_HANDLE;
+            if (vk_.CreateSemaphore(device, &info, nullptr, &replacement) != VK_SUCCESS)
+                throw std::runtime_error("recreate acquire semaphore");
+            if (semaphore != VK_NULL_HANDLE) vk_.DestroySemaphore(device, semaphore, nullptr);
+            semaphore = replacement;
+        }
+    }
+    createSwapchain();
+    createFramebuffers();
+    createCmdBufs();
+    imgInFlight.assign(swapchainImages.size(), VK_NULL_HANDLE);
 }
 
 void VulkanRendererContext::cleanupSwapchain() {
@@ -1499,23 +1522,12 @@ void VulkanRendererContext::renderFrame() {
         for (auto& f:inFlightFences) vk_.WaitForFences(device,1,&f,VK_TRUE,UINT64_MAX);
         vk_.DeviceWaitIdle(device);
         cleanupSwapchain();
-        // A successful acquire followed by a failed submit leaves its semaphore
-        // signaled. Retire acquire semaphores only while recreating the swapchain.
-        VkSemaphoreCreateInfo semInfo{}; semInfo.sType=VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
-        for (auto& sem:imgAvailSems) {
-            if (sem!=VK_NULL_HANDLE) vk_.DestroySemaphore(device,sem,nullptr);
-            sem=VK_NULL_HANDLE;
-            if (vk_.CreateSemaphore(device,&semInfo,nullptr,&sem)!=VK_SUCCESS)
-                throw std::runtime_error("recreate acquire semaphore");
-        }
-        bool ok=false;
-        try{createSwapchain();createFramebuffers();createCmdBufs();imgInFlight.assign(swapchainImages.size(),VK_NULL_HANDLE);ok=true;}
-        catch(const std::exception& e){
-            if (!swapchainRetryPending.exchange(true)) RLOG_E("swapchain recreate failed: %s",e.what());
-        }
-        if (ok) {
+        try {
+            rebuildSwapchainResources(true);
             fbResized.store(false);
             swapchainRetryPending.store(false);
+        } catch (const std::exception& e) {
+            if (!swapchainRetryPending.exchange(true)) RLOG_E("swapchain recreate failed: %s", e.what());
         }
         return;
     }
@@ -2206,47 +2218,64 @@ void VulkanRendererContext::configureFrameGeneration(bool enabled,
     if (topologyChanged && swapchain != VK_NULL_HANDLE) {
         cleanupSwapchain();
         try {
-            createSwapchain();
-            createFramebuffers();
-            createCmdBufs();
-            imgInFlight.assign(swapchainImages.size(), VK_NULL_HANDLE);
+            rebuildSwapchainResources(false);
             if (enabled && !frameGenerationActive())
                 throw std::runtime_error("frame generation resources");
             fbResized.store(false);
         } catch (const std::exception& error) {
             FGLOG_E("Frame generation: swapchain rebuild failed while applying settings: %s; "
                     "restoring direct renderer", error.what());
-            frameGenRequested = false;
-            destroyFrameGeneration();
-            cleanupSwapchain();
-            try {
-                createSwapchain();
-                createFramebuffers();
-                createCmdBufs();
-                imgInFlight.assign(swapchainImages.size(), VK_NULL_HANDLE);
-                fbResized.store(false);
-            } catch (const std::exception& fallbackError) {
-                RLOG_E("Direct renderer swapchain restore failed: %s", fallbackError.what());
-                fbResized.store(true);
-            }
+            restoreDirectPresentation(false);
         }
     } else if (enabled && swapchain != VK_NULL_HANDLE) {
         if (!ensureFrameGenerationResources()) {
             FGLOG_E("Frame generation: unable to apply settings");
-            frameGenRequested = false;
-            destroyFrameGeneration();
-            cleanupSwapchain();
-            try {
-                createSwapchain();
-                createFramebuffers();
-                createCmdBufs();
-                imgInFlight.assign(swapchainImages.size(), VK_NULL_HANDLE);
-                fbResized.store(false);
-            } catch (const std::exception& fallbackError) {
-                RLOG_E("Direct renderer swapchain restore failed: %s", fallbackError.what());
-                fbResized.store(true);
-            }
+            restoreDirectPresentation(false);
         }
+    }
+}
+
+void VulkanRendererContext::restoreDirectPresentation(bool refreshAcquireSemaphores) {
+    frameGenRequested = false;
+    destroyFrameGeneration();
+    cleanupSwapchain();
+    try {
+        rebuildSwapchainResources(refreshAcquireSemaphores);
+        fbResized.store(false);
+        swapchainRetryPending.store(false);
+    } catch (const std::exception& error) {
+        RLOG_E("Direct renderer swapchain restore failed: %s", error.what());
+        fbResized.store(true);
+    }
+}
+
+void VulkanRendererContext::restartFrameGenerationPresentation() {
+    std::unique_lock frameLock(frameMutex);
+    std::lock_guard renderLock(renderMutex);
+    if (surfaceDetached.load() || !window || !frameGenerationActive()) return;
+
+    if (vk_.DeviceWaitIdle(device) != VK_SUCCESS) {
+        FGLOG_E("WFG presentation restart: waiting for Vulkan failed");
+        return;
+    }
+
+    // Reconnect presentation to the existing Android window, as on surface reattachment.
+    // Keep the WFG request and HUD frame count while retiring its presentation targets.
+    perfHint.close();
+    cleanupSwapchain();
+    if (surface != VK_NULL_HANDLE) {
+        vk_.DestroySurfaceKHR(instance, surface, nullptr);
+        surface = VK_NULL_HANDLE;
+    }
+    try {
+        rebuildSwapchainResources(true);
+        if (!frameGenerationActive()) throw std::runtime_error("frame generation resources");
+        fbResized.store(false);
+        swapchainRetryPending.store(false);
+        __android_log_print(ANDROID_LOG_INFO, "Winlator_Renderer", "WFG presentation restarted after FPS limit change");
+    } catch (const std::exception& error) {
+        FGLOG_E("WFG presentation restart failed: %s; restoring direct renderer", error.what());
+        restoreDirectPresentation(true);
     }
 }
 

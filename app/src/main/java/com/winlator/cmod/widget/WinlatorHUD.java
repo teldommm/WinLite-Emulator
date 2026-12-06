@@ -229,7 +229,8 @@ public class WinlatorHUD extends View {
     private long lastFpsNs = 0;
     private float snapFps = 0;
     private boolean nativeFrameMeter;
-    private long nativeFrames, nativeElapsedMs;
+    private double snapSourceFrameTimeMs;
+    private long nativeSourceFrames, nativeGeneratedFrames, nativeElapsedMs;
 
     private int snapGpu = -1, snapCpu = -1, snapCpuTemp = -1;
     // Battery power magnitude in mW; PWR_NA when unavailable.
@@ -504,7 +505,7 @@ public class WinlatorHUD extends View {
     }
 
     void restartNativeFrameSample() {
-        nativeFrames = nativeElapsedMs = 0;
+        nativeSourceFrames = nativeGeneratedFrames = nativeElapsedMs = 0;
     }
 
     void pauseNativeFrameSampling() {
@@ -514,9 +515,10 @@ public class WinlatorHUD extends View {
         }
     }
 
-    void onNativeFrames(long count, long intervalMs) {
+    void onNativeFrames(long sourceCount, long generatedCount, long intervalMs) {
         if (!userEnabled || intervalMs <= 0) return;
-        nativeFrames += count;
+        nativeSourceFrames += sourceCount;
+        nativeGeneratedFrames += generatedCount;
         nativeElapsedMs += intervalMs;
     }
 
@@ -941,9 +943,10 @@ public class WinlatorHUD extends View {
         long frames;
         if (nativeFrameMeter) {
             if (nativeElapsedMs < FPS_SNAPSHOT_MIN_NS / 1_000_000L) return;
-            frames = nativeFrames;
+            frames = nativeSourceFrames + nativeGeneratedFrames;
             snapFps = frames * 1000f / nativeElapsedMs;
-            nativeFrames = nativeElapsedMs = 0;
+            snapSourceFrameTimeMs = nativeSourceFrames > 0 ? (double) nativeElapsedMs / nativeSourceFrames : 0;
+            restartNativeFrameSample();
         } else {
             frames = frameCount.getAndSet(0);
             snapFps = frames * 1_000_000_000f / dt;
@@ -976,7 +979,7 @@ public class WinlatorHUD extends View {
         if ((showMask & SHOW_AVG_MS) != 0) {
             double averageMs = 0;
             if (rendererActive && snapFps > 0f)
-                averageMs = nativeFrameMeter ? 1000.0 / snapFps : frameTimes.averageFrameTimeMs(System.nanoTime());
+                averageMs = nativeFrameMeter ? snapSourceFrameTimeMs : frameTimes.averageFrameTimeMs(System.nanoTime());
             updateAverageText(averageMs);
         }
     }
@@ -1216,6 +1219,7 @@ public class WinlatorHUD extends View {
         frameTimes.reset();
         uiHandler.post(() -> {
             snapFps = 0f;
+            snapSourceFrameTimeMs = 0;
             lastFpsNs = 0;
             updateFpsText(0);
             clearFpsGraph();
@@ -1983,6 +1987,7 @@ public class WinlatorHUD extends View {
         frameCount.set(0);
         frameTimes.reset();
         snapFps = 0;
+        snapSourceFrameTimeMs = 0;
         lastFpsNs = 0;
         clearFpsGraph();
         updateFpsText(0);

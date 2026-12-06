@@ -361,7 +361,7 @@ extern "C" JNIEXPORT void JNICALL JNI_NAME(nativeHudEnabled)(JNIEnv*, jclass, jl
 }
 extern "C" JNIEXPORT jobjectArray JNICALL JNI_NAME(nativeHudSnapshot)(JNIEnv* env, jclass, jlong handle) {
     auto server = session(handle); if (!server) return nullptr;
-    std::array<std::string, 5> values;
+    std::array<std::string, 6> values;
     {
         auto lock = server->Lock();
         auto& screen = server->GetScreen();
@@ -372,8 +372,9 @@ extern "C" JNIEXPORT jobjectArray JNICALL JNI_NAME(nativeHudSnapshot)(JNIEnv* en
         const auto visual = screen.VisualState();
         const bool wfgActive = (visual[1] & 4) != 0;
         // Swapchain presents also include cursor and UI redraws of the same game frame.
-        values[1] = std::to_string(screen.HudFrames() + (wfgActive ? visual[2] : 0));
+        values[1] = std::to_string(screen.HudFrames());
         values[4] = wfgActive ? "1" : "0";
+        values[5] = std::to_string(wfgActive ? visual[2] : 0);
         const char* names[] = {"_MESA_DRV_ENGINE_NAME", "_MESA_DRV_GPU_NAME"};
         for (int i = 0; window && i < 2; ++i) {
             auto atom = server->Atoms().Find(names[i]);

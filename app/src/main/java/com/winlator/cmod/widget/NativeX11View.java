@@ -66,7 +66,7 @@ public final class NativeX11View extends XServerRendererView implements SurfaceH
     private FrameRating classicHud;
     private WinlatorHUD modernHud;
     private int hudMode;
-    private long hudWindow, hudFrames, hudTime;
+    private long hudWindow, hudSourceFrames, hudGeneratedFrames, hudTime;
     private boolean hudWfg;
     private String hudRenderer = "", hudGpu = "";
     private final Runnable hudCheck = new Runnable() {
@@ -75,22 +75,24 @@ public final class NativeX11View extends XServerRendererView implements SurfaceH
                 if (destroyed || paused || handle == 0 || hudMode == 0) return;
                 postDelayed(this, 100L);
                 String[] sample = nativeHudSnapshot(handle);
-                if (sample != null && sample.length == 5) {
+                if (sample != null && sample.length == 6) {
                     long window = Long.parseLong(sample[0]);
                     // The native meter has to rediscover its window after being re-enabled.
                     if (window == 0 && hudTime == 0 && hudWindow != 0) return;
-                    long frames = Long.parseLong(sample[1]);
+                    long sourceFrames = Long.parseLong(sample[1]);
+                    long generatedFrames = Long.parseLong(sample[5]);
                     boolean wfg = "1".equals(sample[4]);
                     long now = android.os.SystemClock.elapsedRealtime();
                     boolean windowChanged = window != hudWindow;
-                    boolean newBaseline = windowChanged || hudTime == 0 || wfg != hudWfg || frames < hudFrames;
+                    boolean newSourceBaseline = windowChanged || hudTime == 0 || sourceFrames < hudSourceFrames;
+                    boolean newGeneratedBaseline = wfg != hudWfg || generatedFrames < hudGeneratedFrames;
                     if (window != 0) {
                         if (windowChanged) {
                             resetHudFrameCounters();
-                        } else if (newBaseline) {
-                            // Start a fresh interval after resume or a change in the frame total.
-                            if (modernHud != null) modernHud.restartNativeFrameSample();
-                            if (classicHud != null) classicHud.resetNativeFrameCounter();
+                        } else {
+                            if (newSourceBaseline && modernHud != null) modernHud.restartNativeFrameSample();
+                            if ((newSourceBaseline || newGeneratedBaseline) && classicHud != null)
+                                classicHud.resetNativeFrameCounter();
                         }
                         if (windowChanged || !hudRenderer.equals(sample[2]) || !hudGpu.equals(sample[3])) {
                             String rendererName = sample[2];
@@ -106,11 +108,14 @@ public final class NativeX11View extends XServerRendererView implements SurfaceH
                                 classicHud.setNativeGpuName(sample[3]);
                             }
                         }
-                        if (!newBaseline && hudTime != 0 && now > hudTime) {
-                            long delta = frames - hudFrames;
+                        if (!newSourceBaseline && now > hudTime) {
+                            long sourceDelta = sourceFrames - hudSourceFrames;
+                            // WFG can toggle or reset independently of the game's frame counter.
+                            long generatedDelta = newGeneratedBaseline ? 0 : generatedFrames - hudGeneratedFrames;
                             long interval = now - hudTime;
-                            if (modernHud != null) modernHud.onNativeFrames(delta, interval);
-                            if (classicHud != null) classicHud.onNativeFrames(delta, interval);
+                            if (modernHud != null) modernHud.onNativeFrames(sourceDelta, generatedDelta, interval);
+                            if (!newGeneratedBaseline && classicHud != null)
+                                classicHud.onNativeFrames(sourceDelta + generatedDelta, interval);
                         }
                     } else if (hudWindow != 0) {
                         resetHudFrameCounters();
@@ -125,7 +130,8 @@ public final class NativeX11View extends XServerRendererView implements SurfaceH
                     }
                     hudWfg = wfg;
                     hudWindow = window;
-                    hudFrames = frames;
+                    hudSourceFrames = sourceFrames;
+                    hudGeneratedFrames = generatedFrames;
                     hudTime = now;
                     hudRenderer = sample[2];
                     hudGpu = sample[3];
@@ -383,7 +389,7 @@ public final class NativeX11View extends XServerRendererView implements SurfaceH
         removeCallbacks(hudCheck);
         hudMode = mode;
         hudWindow = 0;
-        hudFrames = 0;
+        hudSourceFrames = hudGeneratedFrames = 0;
         hudTime = 0;
         hudRenderer = "";
         hudGpu = "";

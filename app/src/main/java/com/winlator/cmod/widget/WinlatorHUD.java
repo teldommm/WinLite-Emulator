@@ -177,6 +177,7 @@ public class WinlatorHUD extends View {
     private final Path graphPath = new Path();
     private int graphIndex, graphCount;
     private long graphTimeOffsetNs;
+    private long graphPausedAtNs;
     private float graphPathWidth;
 
     private final RectF bgRect = new RectF();
@@ -504,6 +505,13 @@ public class WinlatorHUD extends View {
 
     void restartNativeFrameSample() {
         nativeFrames = nativeElapsedMs = 0;
+    }
+
+    void pauseNativeFrameSampling() {
+        restartNativeFrameSample();
+        if (graphCount > 0 && graphPausedAtNs == 0L) {
+            graphPausedAtNs = System.nanoTime();
+        }
     }
 
     void onNativeFrames(long count, long intervalMs) {
@@ -1332,7 +1340,8 @@ public class WinlatorHUD extends View {
         if (graphCount < 2) return;
 
         long newestNs = graphSampleTimesNs[(graphIndex + GRAPH_SAMPLES - 1) % GRAPH_SAMPLES];
-        long visibleEndNs = Math.min(System.nanoTime() - graphTimeOffsetNs - GRAPH_SCROLL_DELAY_NS, newestNs);
+        long graphNowNs = graphPausedAtNs != 0L ? graphPausedAtNs : System.nanoTime();
+        long visibleEndNs = Math.min(graphNowNs - graphTimeOffsetNs - GRAPH_SCROLL_DELAY_NS, newestNs);
         float pixelsPerNs = width / GRAPH_HISTORY_NS;
         if (graphPathWidth != width) rebuildGraphPath(width, pixelsPerNs, newestNs);
 
@@ -1344,7 +1353,7 @@ public class WinlatorHUD extends View {
         canvas.drawPath(graphPath, pGraph);
         canvas.restoreToCount(save);
 
-        if (visibleEndNs < newestNs) {
+        if (graphPausedAtNs == 0L && visibleEndNs < newestNs) {
             uiHandler.removeCallbacks(graphRedrawRunnable);
             uiHandler.postDelayed(graphRedrawRunnable, GRAPH_REDRAW_MS);
         }
@@ -1383,6 +1392,11 @@ public class WinlatorHUD extends View {
     }
 
     private void recordGraphFps(int fps, long nowNs) {
+        if (graphPausedAtNs != 0L) {
+            // Resume the graph clock with the first measured interval.
+            graphTimeOffsetNs += nowNs - graphPausedAtNs;
+            graphPausedAtNs = 0L;
+        }
         long sampleTimeNs = nowNs - graphTimeOffsetNs;
         if (graphCount > 0) {
             int previous = (graphIndex + GRAPH_SAMPLES - 1) % GRAPH_SAMPLES;
@@ -1407,6 +1421,7 @@ public class WinlatorHUD extends View {
         graphIndex = 0;
         graphCount = 0;
         graphTimeOffsetNs = 0L;
+        graphPausedAtNs = 0L;
         graphPathWidth = 0f;
         uiHandler.removeCallbacks(graphRedrawRunnable);
         invalidate();

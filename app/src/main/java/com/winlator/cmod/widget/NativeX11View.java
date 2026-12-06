@@ -73,19 +73,22 @@ public final class NativeX11View extends XServerRendererView implements SurfaceH
         @Override public void run() {
             synchronized (NativeX11View.this) {
                 if (destroyed || paused || handle == 0 || hudMode == 0) return;
+                postDelayed(this, 100L);
                 String[] sample = nativeHudSnapshot(handle);
                 if (sample != null && sample.length == 5) {
                     long window = Long.parseLong(sample[0]);
+                    // The native meter has to rediscover its window after being re-enabled.
+                    if (window == 0 && hudTime == 0 && hudWindow != 0) return;
                     long frames = Long.parseLong(sample[1]);
                     boolean wfg = "1".equals(sample[4]);
                     long now = android.os.SystemClock.elapsedRealtime();
                     boolean windowChanged = window != hudWindow;
-                    boolean newBaseline = windowChanged || wfg != hudWfg || frames < hudFrames;
+                    boolean newBaseline = windowChanged || hudTime == 0 || wfg != hudWfg || frames < hudFrames;
                     if (window != 0) {
                         if (windowChanged) {
                             resetHudFrameCounters();
                         } else if (newBaseline) {
-                            // The frame total includes generated frames when WFG is active.
+                            // Start a fresh interval after resume or a change in the frame total.
                             if (modernHud != null) modernHud.restartNativeFrameSample();
                             if (classicHud != null) classicHud.resetNativeFrameCounter();
                         }
@@ -128,7 +131,6 @@ public final class NativeX11View extends XServerRendererView implements SurfaceH
                     hudGpu = sample[3];
                 }
             }
-            postDelayed(this, 100L);
         }
     };
     private final Runnable startupCheck = new Runnable() {
@@ -274,11 +276,16 @@ public final class NativeX11View extends XServerRendererView implements SurfaceH
         stopDisplayListener();
         removeCallbacks(hudCheck);
         removeCallbacks(wfgCheck);
+        hudTime = 0;
+        if (modernHud != null) modernHud.pauseNativeFrameSampling();
         if (handle != 0) nativeHudEnabled(handle, false);
     }
     @Override public synchronized void onResume() {
+        boolean wasPaused = paused;
         paused = false;
-        startDisplayListener(); updateOptions(); setHudMode(hudMode);
+        startDisplayListener();
+        updateOptions();
+        if (wasPaused) startHudPolling();
         if (wfgRequested) { removeCallbacks(wfgCheck); post(wfgCheck); }
     }
     @Override public void onDestroy() { close(); }
@@ -376,9 +383,13 @@ public final class NativeX11View extends XServerRendererView implements SurfaceH
         hudGpu = "";
         hudWfg = false;
         resetHudFrameCounters();
+        startHudPolling();
+    }
+
+    private void startHudPolling() {
         if (handle == 0 || destroyed || paused) return;
-        nativeHudEnabled(handle, mode != 0);
-        if (mode != 0) post(hudCheck);
+        nativeHudEnabled(handle, hudMode != 0);
+        if (hudMode != 0) post(hudCheck);
     }
 
     private void resetHudFrameCounters() {

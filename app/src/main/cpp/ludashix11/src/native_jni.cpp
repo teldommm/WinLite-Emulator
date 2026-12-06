@@ -233,6 +233,14 @@ extern "C" JNIEXPORT void JNICALL JNI_NAME(nativeOptions)(JNIEnv*, jclass, jlong
     auto server = session(handle); if (!server) return;
     server->GetScreen().SetOptions(fullscreen, cursor, fps, refresh);
 }
+extern "C" JNIEXPORT jboolean JNICALL JNI_NAME(nativeEnableVulkanPacer)(JNIEnv* env, jclass, jlong handle,
+        jstring path, jint requestedLimit, jint dxvkLimit) {
+    auto server = session(handle);
+    if (!server) return JNI_FALSE;
+    JavaString value(env, path);
+    return value.text && server->GetScreen().EnableVulkanPacer(value.text, requestedLimit, dxvkLimit)
+            ? JNI_TRUE : JNI_FALSE;
+}
 extern "C" JNIEXPORT void JNICALL JNI_NAME(nativeMagnifierZoom)(JNIEnv*, jclass, jlong handle, jfloat zoom) {
     auto server = session(handle); if (!server) return;
     server->GetScreen().SetMagnifierZoom(zoom);

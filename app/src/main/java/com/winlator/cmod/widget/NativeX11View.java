@@ -336,7 +336,13 @@ public final class NativeX11View extends XServerRendererView implements SurfaceH
     @Override public void toggleFullscreen() { fullscreen = !fullscreen; updateOptions(); }
     @Override public boolean isFullscreen() { return fullscreen; }
     @Override public void setCursorVisible(boolean value) { cursorVisible = value; updateOptions(); }
-    @Override public void setFpsLimit(int value) { fpsLimit = Math.max(0, value); updateOptions(); }
+    @Override public synchronized void setFpsLimit(int value) {
+        fpsLimit = Math.max(0, value);
+        updateOptions();
+    }
+    public synchronized boolean enableVulkanPacer(File state, int dxvkLimit) {
+        return handle != 0 && nativeEnableVulkanPacer(handle, state.getAbsolutePath(), fpsLimit, dxvkLimit);
+    }
     @Override public synchronized void setMagnifierZoom(float value) {
         zoom = Float.isFinite(value) ? Math.max(1f, Math.min(3f, value)) : 1f;
         if (handle != 0) nativeMagnifierZoom(handle, zoom);
@@ -456,6 +462,7 @@ public final class NativeX11View extends XServerRendererView implements SurfaceH
     private static native void nativeSurface(long handle, Surface surface);
     private static native void nativeInput(long handle, int kind, int a, int b);
     private static native void nativeOptions(long handle, boolean fullscreen, boolean cursor, int fps, float refresh);
+    private static native boolean nativeEnableVulkanPacer(long handle, String path, int fps, int dxvkLimit);
     private static native void nativeMagnifierZoom(long handle, float zoom);
     private static native void nativeRefreshRates(long handle, int[] rates, int active);
     private static native void nativeKeyboardOffset(long handle, boolean enabled);

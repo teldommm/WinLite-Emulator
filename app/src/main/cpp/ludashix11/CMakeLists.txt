@@ -17,7 +17,7 @@ target_compile_features(ludashix11 PRIVATE cxx_std_20)
 target_compile_definitions(ludashix11 PRIVATE FMT_HEADER_ONLY=1 LUDASHI_NATIVE_X11=1)
 target_include_directories(ludashix11 PRIVATE
     . include third_party
-    ../winlator/renderer/vulkan
+    .. ../winlator/renderer/vulkan
     ${CMAKE_CURRENT_BINARY_DIR}/..
 )
 target_compile_options(ludashix11 PRIVATE

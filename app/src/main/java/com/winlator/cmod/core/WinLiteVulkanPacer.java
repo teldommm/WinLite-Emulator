@@ -1,0 +1,127 @@
+package com.winlator.cmod.core;
+
+import android.content.Context;
+import android.util.Log;
+
+import com.winlator.cmod.container.Container;
+import com.winlator.cmod.container.Shortcut;
+import com.winlator.cmod.widget.NativeX11View;
+import com.winlator.cmod.xenvironment.ImageFs;
+
+import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
+import java.util.Arrays;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+public final class WinLiteVulkanPacer {
+    public static final String EXTRA_ENABLED = "winliteVulkanPacer";
+    private static final String ENABLE = "WINLITE_ENABLE_VULKAN_PACER";
+    private static final String STATE = "WINLITE_VULKAN_PACER_STATE";
+    private static final String IMPLICIT_PATH = "VK_ADD_IMPLICIT_LAYER_PATH";
+    private static final String LIBRARY = "libVkLayer_winlite_vulkan_pacer.so";
+    private static final String MANIFEST = "WinLiteVulkanPacer.json";
+    private static final String DXVK_FRAME_RATE = "DXVK_FRAME_RATE";
+    private static final String DXVK_CONFIG = "DXVK_CONFIG";
+    private static final Pattern DXVK_LIMIT = Pattern.compile(
+            "(?im)(^|;)\\h*(?:dxgi|d3d9)\\.maxFrameRate\\h*=\\h*(\\d+)\\h*(?=;|$)");
+
+    private WinLiteVulkanPacer() {}
+
+    public static boolean isEnabled(Container container, Shortcut shortcut) {
+        String fallback = container == null ? "0" : container.getExtra(EXTRA_ENABLED, "0");
+        return "1".equals(shortcut == null ? fallback : shortcut.getExtra(EXTRA_ENABLED, fallback));
+    }
+
+    public static void configure(Context context, ImageFs imageFs, Container container, Shortcut shortcut,
+                                 NativeX11View view, EnvVars env) {
+        env.remove(ENABLE);
+        env.remove(STATE);
+        if (!isEnabled(container, shortcut)) return;
+
+        File layerDir = new File(imageFs.getShareDir(), "vulkan/implicit_layer.d");
+        File state = null;
+        try {
+            installLayer(context, imageFs, layerDir);
+            state = File.createTempFile("winlite-pacer-", ".state", imageFs.getTmpDir());
+
+            // Transfer a configured DXVK cap to the same limiter as the sidebar cap.
+            // Keep unrelated DXVK options, including the driver's frame-latency setting.
+            String config = env.get(DXVK_CONFIG);
+            Matcher rates = DXVK_LIMIT.matcher(config);
+            int dxvkLimit = positiveLimit(env.get(DXVK_FRAME_RATE));
+            if (dxvkLimit == 0) {
+                while (rates.find()) {
+                    int rate = positiveLimit(rates.group(2));
+                    if (rate > 0) dxvkLimit = dxvkLimit == 0 ? rate : Math.min(dxvkLimit, rate);
+                }
+            }
+
+            if (!view.enableVulkanPacer(state, dxvkLimit)) {
+                throw new IOException("Could not initialize the pacing state");
+            }
+
+            if (dxvkLimit > 0) {
+                env.remove(DXVK_FRAME_RATE);
+                String remaining = rates.replaceAll("$1");
+                if (remaining.replace(";", "").trim().isEmpty()) env.remove(DXVK_CONFIG);
+                else env.put(DXVK_CONFIG, remaining);
+            }
+            String path = layerDir.getAbsolutePath();
+            String current = env.get(IMPLICIT_PATH);
+            if (!Arrays.asList(current.split(":")).contains(path)) {
+                env.put(IMPLICIT_PATH, current.isEmpty() ? path : current + ":" + path);
+            }
+            env.put(STATE, state.getAbsolutePath());
+            env.put(ENABLE, "1");
+        } catch (IOException e) {
+            if (state != null) state.delete();
+            Log.w("WinLiteVulkanPacer", "Could not enable the Vulkan pacer", e);
+        }
+    }
+
+    private static void installLayer(Context context, ImageFs imageFs, File layerDir) throws IOException {
+        File source = new File(context.getApplicationInfo().nativeLibraryDir, LIBRARY);
+        File library = new File(imageFs.getLibDir(), LIBRARY);
+        Files.createDirectories(library.getParentFile().toPath());
+        Files.createDirectories(layerDir.toPath());
+        File staged = File.createTempFile("winlite-pacer-", ".so", library.getParentFile());
+        try {
+            Files.copy(source.toPath(), staged.toPath(), StandardCopyOption.REPLACE_EXISTING);
+            Files.move(staged.toPath(), library.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        } finally {
+            staged.delete();
+        }
+
+        // The manifest is enabled only for the guest launch that owns the state file.
+        String manifest = """
+                {
+                  "file_format_version": "1.1.2",
+                  "layer": {
+                    "name": "VK_LAYER_WINLITE_vulkan_pacer",
+                    "type": "GLOBAL",
+                    "library_path": "../../../lib/libVkLayer_winlite_vulkan_pacer.so",
+                    "api_version": "1.3.0",
+                    "implementation_version": "1",
+                    "description": "WinLite Vulkan Pacer",
+                    "enable_environment": { "WINLITE_ENABLE_VULKAN_PACER": "1" },
+                    "disable_environment": { "WINLITE_DISABLE_VULKAN_PACER": "1" }
+                  }
+                }
+                """;
+        if (!FileUtils.writeString(new File(layerDir, MANIFEST), manifest)) {
+            throw new IOException("Could not write the Vulkan layer manifest");
+        }
+    }
+
+    private static int positiveLimit(String value) {
+        try {
+            return Math.max(0, Math.min(1000, Integer.parseInt(value.trim())));
+        } catch (NumberFormatException e) {
+            return 0;
+        }
+    }
+}

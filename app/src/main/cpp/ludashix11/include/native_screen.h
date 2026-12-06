@@ -11,6 +11,7 @@
 #include <android/native_window.h>
 #include "core/protocol_object.h"
 #include "native_drawable.h"
+#include "winlite_vulkan_pacer/pacer_state.h"
 
 namespace ludashi::x11 {
 class ClientSession;
@@ -133,7 +134,8 @@ public:
     bool FenceTriggered(u32 id) const;
     void FenceSignaled();
     void SetOptions(bool fullscreen, bool cursor, int fps, float refresh);
-    int GetProducerFpsLimit() const { return producerLimit.load(std::memory_order_relaxed); }
+    bool EnableVulkanPacer(const char* path, int requestedLimit, int dxvkLimit);
+    int GetProducerFpsLimit() const;
     void SetMagnifierZoom(float zoom);
     u64 SetVisualOptions(NativeVisualOptions options);
     std::array<u64, 3> VisualState();
@@ -218,6 +220,7 @@ private:
     void FinishIdle(const sp<PresentTicket>&);
     void SendIdleEvent(const sp<PresentTicket>&);
     void FlushDeferredIdles();
+    void UpdateFpsLimit(int requestedLimit);
     void Complete(const sp<PresentTicket>&, bool idleFirst = false);
     std::mutex state;
     std::condition_variable cv;
@@ -234,6 +237,9 @@ private:
     std::optional<u64> sourceFramesAtLimitChange;
     float magnifierZoom{1.f};
     std::atomic<int> producerLimit{0};
+    winlite::pacer::Mapping pacerMapping;
+    std::atomic<winlite::pacer::State*> pacerState{nullptr};
+    int pacerDxvkLimit{};
     std::atomic<float> refresh{60};
     std::vector<u16> randrRates{60};
     std::atomic<u16> randrRate{60};

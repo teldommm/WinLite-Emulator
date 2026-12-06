@@ -2,6 +2,13 @@ cmake_minimum_required(VERSION 3.22.1)
 
 project(Winlator)
 
+# Guest Vulkan layer, loaded by the Wine runtime's Vulkan loader.
+add_library(VkLayer_winlite_vulkan_pacer SHARED winlite_vulkan_pacer/pacer_layer.cpp)
+target_compile_features(VkLayer_winlite_vulkan_pacer PRIVATE cxx_std_17)
+target_compile_options(VkLayer_winlite_vulkan_pacer PRIVATE -Wall -Wextra -fvisibility=hidden)
+# Keep the loader entry points bound to this layer when libvulkan is already loaded.
+target_link_options(VkLayer_winlite_vulkan_pacer PRIVATE -Wl,-Bsymbolic-functions -Wl,--exclude-libs,ALL)
+
 set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -O2 -Wno-unused-function -Wimplicit-function-declaration")
 
 # libadrenotools is third-party code (cloned by CI): its warnings are not ours to fix, so they

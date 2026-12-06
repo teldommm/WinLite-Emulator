@@ -89,6 +89,7 @@ import com.winlator.cmod.container.Shortcut
 import com.winlator.cmod.container.ShortcutRelocation
 import com.winlator.cmod.xserver.SurfaceFormat
 import com.winlator.cmod.ui.library.HomeShortcuts
+import com.winlator.cmod.core.WinLiteVulkanPacer
 import com.winlator.cmod.core.GameSaveManager
 import com.winlator.cmod.core.DefaultVersion
 import com.winlator.cmod.core.FileUtils
@@ -224,6 +225,7 @@ private class ShortcutEditorStateV2(val shortcut: Shortcut) {
     var screen by mutableStateOf(normalizeResolution(shortcut.getExtra("screenSize", container.getScreenSize())))
     var perfHint by mutableStateOf(shortcut.isPerfHintEnabled())
         private set
+    var vulkanPacer by mutableStateOf(WinLiteVulkanPacer.isEnabled(container, shortcut))
     var presentMode by mutableStateOf(shortcut.getRendererPresentMode())
     var rendererSwapRB by mutableStateOf(shortcut.getRendererSwapRB())
     var rendererDriver by mutableStateOf(shortcut.getRendererDriverId())
@@ -1024,6 +1026,11 @@ private fun ShortcutCategoryV2(
                 val renderer = if (s.perfHint) "Vulkan perf" else "Vulkan"
                 SettingChoice(uiStr(R.string.ui_renderer), renderer, listOf("Vulkan", "Vulkan perf")) {
                     s.savePerfHint(it == "Vulkan perf")
+                }
+                SettingsDivider()
+                SettingToggle(uiStr(R.string.ui_winlite_vulkan_pacer), s.vulkanPacer) {
+                    s.vulkanPacer = it
+                    s.extra(WinLiteVulkanPacer.EXTRA_ENABLED, if (it) "1" else "0")
                 }
                 SettingsDivider()
                 SettingChoice(

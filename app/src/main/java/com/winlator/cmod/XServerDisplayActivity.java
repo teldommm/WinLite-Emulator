@@ -81,6 +81,7 @@ import com.winlator.cmod.core.WineRequestHandler;
 import com.winlator.cmod.core.WineStartMenuCreator;
 import com.winlator.cmod.core.WineThemeManager;
 import com.winlator.cmod.core.WineUtils;
+import com.winlator.cmod.core.WinLiteVulkanPacer;
 import com.winlator.cmod.core.WinlatorLogcatLogger;
 import com.winlator.cmod.inputcontrols.ControlsProfile;
 import com.winlator.cmod.inputcontrols.ExternalController;
@@ -1347,6 +1348,7 @@ public class XServerDisplayActivity extends AppCompatActivity {
         environment.addComponent(guestProgramLauncherComponent);
         guestProgramLauncherComponent.prepareX64Translator();
         com.winlator.cmod.steam.SteamLaunch.apply(this, shortcut, envVars);
+        WinLiteVulkanPacer.configure(this, imageFs, container, shortcut, nativeView, envVars);
         guestProgramLauncherComponent.setTerminationCallback((status) -> runOnUiThread(this::exit));
 
         // Create the pad slots on the UI thread before Wine starts enumerating /dev/input.

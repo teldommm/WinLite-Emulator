@@ -346,6 +346,16 @@ public final class NativeX11View extends XServerRendererView implements SurfaceH
         fpsLimit = Math.max(0, value);
         updateOptions();
     }
+    public synchronized void setFpsLimitAndRecreateSurface(int value) {
+        int limit = Math.max(0, value);
+        if (fpsLimit == limit) return;
+        setFpsLimit(limit);
+        Surface surface = getHolder().getSurface();
+        if (handle != 0 && surface != null && surface.isValid()) {
+            // Reuse the Android surface to rebuild its Vulkan presentation surface on the native worker.
+            nativeSurface(handle, surface);
+        }
+    }
     public synchronized boolean enableVulkanPacer(File state, int dxvkLimit) {
         return handle != 0 && nativeEnableVulkanPacer(handle, state.getAbsolutePath(), fpsLimit, dxvkLimit);
     }

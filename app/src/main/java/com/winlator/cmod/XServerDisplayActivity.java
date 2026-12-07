@@ -2072,7 +2072,7 @@ public class XServerDisplayActivity extends AppCompatActivity {
             public void onFpsLimitChanged(int fps) {
                 int limit = Math.max(0, Math.min(fps, 1000));
                 saveFpsLimit(limit);
-                if (vkRenderer != null) vkRenderer.setFpsLimit(limit);
+                if (vkRenderer != null) vkRenderer.setFpsLimitAndRecreateSurface(limit);
             }
 
             @Override

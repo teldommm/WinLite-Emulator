@@ -52,15 +52,12 @@ public:
         context->onSurfaceResized(ANativeWindow_getWidth(context->window), ANativeWindow_getHeight(context->window));
         UpdateTransform();
     }
-    void Options(bool fs, bool visible, int limit, float rate, float newZoom,
-                 std::optional<u64> sourceFramesAtLimitChange) override {
+    void Options(bool fs, bool visible, int limit, float rate, float newZoom) override {
         fullscreen = fs; cursor = visible; refresh = rate;
         if (zoom != newZoom) magnifierPan.Reset();
         zoom = newZoom;
         if (context) {
             context->setPerfFrameRates(limit, rate);
-            if (sourceFramesAtLimitChange)
-                context->setFrameGenerationSourceBoundary(*sourceFramesAtLimitChange);
             context->setCursorVisible(visible);
             // Keep all zoom inside the existing Vulkan scene; no surface resize
             // or virtual RandR mode switch is needed.
@@ -81,9 +78,6 @@ public:
         const int target = options.targetRate == -1 ? int(std::round(options.refresh)) : options.targetRate;
         context->configureFrameGeneration(options.frameGen && context->isFrameGenerationSupported(),
             options.multiplier, target, options.flowScale, options.refresh);
-    }
-    void RestartFrameGenerationPresentation() override {
-        if (context) context->restartFrameGenerationPresentation();
     }
     NativeVisualState VisualState() const override {
         if (!context || context->surfaceDetached.load()) return {};

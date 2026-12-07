@@ -33,8 +33,6 @@ void NativeScreen::UpdateSurface(ANativeWindow* window) {
 }
 void NativeScreen::SetOptions(bool fs, bool visible, int limit, float rate) {
     {
-        // Take the source boundary under the same lock as X11 Present.
-        auto serverLock = server.Lock();
         std::lock_guard lock(state);
         fullscreen = fs;
         cursorVisible = visible;
@@ -61,10 +59,6 @@ bool NativeScreen::EnableVulkanPacer(const char* path, int requestedLimit, int d
 
 void NativeScreen::UpdateFpsLimit(int requestedLimit) {
     const int bounded = vulkan_pacer::EffectiveLimit(requestedLimit, pacerDxvkLimit);
-    if (fps != bounded) {
-        sourceFramesAtLimitChange = frameGenSources.load(std::memory_order_relaxed);
-        frameGenRestartPending = frameGenRequested.load(std::memory_order_relaxed);
-    }
     fps = bounded;
     producerLimit.store(bounded, std::memory_order_relaxed);
     if (auto* pacer = pacerState.load(std::memory_order_relaxed)) pacer->SetLimit(bounded);
@@ -823,8 +817,6 @@ void NativeScreen::Worker() {
         NativeVisualOptions nextVisual;
         u64 nextVisualRevision{};
         int limit{}; float rate{}, zoom{};
-        std::optional<u64> sourceBoundary;
-        bool frameGenRestart{};
         {
             std::unique_lock lock(state);
             cv.wait(lock, [&] {
@@ -858,8 +850,6 @@ void NativeScreen::Worker() {
             if (changeVisual) { nextVisual = visualOptions; nextVisualRevision = visualRevision; }
             fs = fullscreen; visible = cursorVisible; limit = fps; rate = refresh;
             zoom = magnifierZoom;
-            sourceBoundary = sourceFramesAtLimitChange;
-            frameGenRestart = std::exchange(frameGenRestartPending, false);
         }
         bool submitted = false;
         const bool trace = DiagnosticsEnabled();
@@ -878,18 +868,13 @@ void NativeScreen::Worker() {
                 renderer->Surface(std::exchange(nextSurface, nullptr));
                 hasSurface = nextHasSurface;
             }
-            if (changeOptions || changeSurface)
-                renderer->Options(fs, visible, limit, rate, zoom, sourceBoundary);
-            const bool restartPresentation = frameGenRestart && hasSurface && !changeSurface &&
-                renderer->VisualState().enabled;
-            if (changeVisual || restartPresentation) {
-                // Retire registered frames before replacing presentation resources.
+            if (changeOptions || changeSurface) renderer->Options(fs, visible, limit, rate, zoom);
+            if (changeVisual) {
+                // Settings can replace samplers, swapchain images and fences.
+                // Retire registered frames before invalidating those handles.
                 std::lock_guard completionLock(completionMutex);
                 retire(renderer->Drain());
-                if (changeVisual) renderer->VisualOptions(nextVisual);
-                if (restartPresentation) renderer->RestartFrameGenerationPresentation();
-            }
-            if (changeVisual) {
+                renderer->VisualOptions(nextVisual);
                 std::lock_guard lock(state);
                 visualState = renderer->VisualState();
                 appliedVisualRevision = nextVisualRevision;

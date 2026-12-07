@@ -3,7 +3,6 @@
 #include <vulkan/vulkan.h>
 #include <array>
 #include <list>
-#include <optional>
 #ifdef LUDASHI_NATIVE_X11
 #include "native_composition.h"
 #include "native_command_cache.h"
@@ -248,7 +247,6 @@ public:
     void configureFrameGeneration(bool enabled,
                                   int multiplier, int targetRate,
                                   int flowScalePercent, float refreshRate);
-    void restartFrameGenerationPresentation();
     // Engine is selected before enabling and stays fixed for this session.
     bool frameGenerationDeviceSupported() const {
         return wfgDeviceSupported;
@@ -257,7 +255,6 @@ public:
     void generateFrameGeneration(VkCommandBuffer cb, uint32_t generation, uint32_t targetIndex,
                                   VkImage image, VkImageView view);
     void setFrameGenerationSourceCount(uint64_t count);
-    void setFrameGenerationSourceBoundary(uint64_t count);
     bool isFrameGenerationSupported() const;
     bool isFrameGenerationEnabled() const;
     uint64_t getGeneratedFrameCount() const;
@@ -428,7 +425,6 @@ public:
     uint32_t frameGenTargetRate = 0;
     float frameGenFlowScale = 0.70f;
     float frameGenRefreshRate = 0.0f;
-    std::optional<uint64_t> frameGenSourceBoundary;
     std::atomic<uint64_t> frameGenSourceFrames{0};
     std::atomic<uint64_t> frameGenGeneratedFrames{0};
 
@@ -497,8 +493,6 @@ public:
     void createCursorDS();
     void createCmdBufs();
     void createSyncObjects();
-    void rebuildSwapchainResources(bool refreshAcquireSemaphores);
-    void restoreDirectPresentation(bool refreshAcquireSemaphores);
     void cleanupSwapchain();
 
     uint32_t desiredFrameGenGenerations() const;

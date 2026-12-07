@@ -14,13 +14,6 @@ struct VkrWfg {
     bool seenSource{}, newFrame{}, prepared{}, capture{true};
 };
 
-static void reset_source_tracking(VkrWfg& engine) {
-    engine.pacer.Reset();
-    engine.seenSource = engine.newFrame = false;
-    engine.capture = true;
-    engine.realFrames = 0;
-}
-
 bool vkr_wfg_bind_dispatch(PFN_vkGetInstanceProcAddr gipa, VkInstance instance) {
     return vkr_dis_bind_dispatch(gipa, instance);
 }
@@ -106,15 +99,12 @@ void vkr_wfg_generate_into(VkrWfg* engine, VkCommandBuffer cmd, uint32_t generat
     vkr_dis_generate_into(engine->dis, cmd, generation, generation, target, view,
                           width, height, VK_NULL_HANDLE);
 }
-void vkr_wfg_reset_history(VkrWfg* engine) {
-    if (!engine) return;
-    vkr_dis_invalidate_history(engine->dis);
-    reset_source_tracking(*engine);
-}
-
 void vkr_wfg_forget_targets(VkrWfg* engine) {
     if (!engine) return;
     vkr_dis_forget_targets(engine->dis);
     vkr_dis_reset(engine->dis);
-    reset_source_tracking(*engine);
+    engine->pacer.Reset();
+    engine->seenSource = engine->newFrame = false;
+    engine->capture = true;
+    engine->realFrames = 0;
 }

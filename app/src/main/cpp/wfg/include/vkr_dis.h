@@ -57,8 +57,6 @@ void vkr_dis_generate_into(VkrDis* dis, VkCommandBuffer cmd, uint32_t generation
 
 void vkr_dis_forget_targets(VkrDis* dis);
 
-void vkr_dis_invalidate_history(VkrDis* dis);
-
 void vkr_dis_reset(VkrDis* dis);
 
 #ifdef __cplusplus

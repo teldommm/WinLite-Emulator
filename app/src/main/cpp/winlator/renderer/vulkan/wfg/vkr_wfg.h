@@ -16,5 +16,4 @@ void vkr_wfg_process(VkrWfg* engine, VkCommandBuffer cmd, VkImage source,
                       uint32_t width, uint32_t height, uint32_t generations);
 void vkr_wfg_generate_into(VkrWfg* engine, VkCommandBuffer cmd, uint32_t generation,
                             VkImage target, VkImageView view, uint32_t width, uint32_t height);
-void vkr_wfg_reset_history(VkrWfg* engine);
 void vkr_wfg_forget_targets(VkrWfg* engine);

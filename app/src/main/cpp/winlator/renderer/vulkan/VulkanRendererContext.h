@@ -210,8 +210,8 @@ public:
     VkQueryPool nativeGpuQueries = VK_NULL_HANDLE;
     bool nativeGpuAttempted{};
     bool nativeCommandCacheEnabled{true};
-    // Native adapter only; invoked after acquire/image waits, before scene reads.
-    void (*nativeFrameReady)(void*){};
+    // Latch the native scene after acquire and return its source frame count.
+    uint64_t (*nativeFrameReady)(void*){};
     void* nativeFrameReadyData{};
     uint32_t nativeTimestampBits{};
     float nativeTimestampPeriod{};
@@ -254,7 +254,6 @@ public:
     void processFrameGeneration(VkCommandBuffer cb, VkImage source, uint32_t generatedCount);
     void generateFrameGeneration(VkCommandBuffer cb, uint32_t generation, uint32_t targetIndex,
                                   VkImage image, VkImageView view);
-    void setFrameGenerationSourceCount(uint64_t count);
     bool isFrameGenerationSupported() const;
     bool isFrameGenerationEnabled() const;
     uint64_t getGeneratedFrameCount() const;
@@ -426,7 +425,7 @@ public:
     uint32_t frameGenTargetRate = 0;
     float frameGenFlowScale = 0.70f;
     float frameGenRefreshRate = 0.0f;
-    std::atomic<uint64_t> frameGenSourceFrames{0};
+    uint64_t frameGenSubmittedSourceFrames = 0;
     std::atomic<uint64_t> frameGenGeneratedFrames{0};
 
     VkSampler        sampler    = VK_NULL_HANDLE;

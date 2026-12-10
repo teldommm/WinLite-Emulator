@@ -1603,20 +1603,6 @@ void VulkanRendererContext::renderFrame() {
         retirePending.store(!deleteQueue.empty(),std::memory_order_release);
     }
 
-    const bool useFrameGeneration = frameGenRequested && frameGenerationActive();
-    if (useFrameGeneration) {
-        // LSFG reuses its history and intermediate images across frame slots.
-        const uint32_t previousSlot = (currentFrame + MAX_FRAMES_IN_FLIGHT - 1) % MAX_FRAMES_IN_FLIGHT;
-        const VkFence previousFence = inFlightFences[previousSlot];
-        const VkResult previousStatus = vk_.GetFenceStatus
-            ? vk_.GetFenceStatus(device, previousFence) : VK_NOT_READY;
-        if (previousStatus != VK_SUCCESS &&
-            (previousStatus != VK_NOT_READY ||
-             vk_.WaitForFences(device, 1, &previousFence, VK_TRUE, UINT64_MAX) != VK_SUCCESS))
-            throw std::runtime_error("frame generation fence wait");
-    }
-    uint32_t generatedCount = 0;
-
     uint32_t imgIdx;
 #ifdef LUDASHI_NATIVE_X11
     const auto nativeAcquireStart = nativeTrace ? NativeClock::now() : NativeClock::time_point{};
@@ -1648,18 +1634,37 @@ void VulkanRendererContext::renderFrame() {
 #ifdef LUDASHI_NATIVE_X11
     if (nativeTrace) nativeMetrics.RecordStage(NativeVulkanMetrics::ImageWait, nativeImageWaitStart);
     const auto nativePrepareStart = nativeTrace ? NativeClock::now() : NativeClock::time_point{};
-    // Latch the newest scene after acquire, so no producer buffer is pinned
-    // throughout a potentially whole-refresh acquire wait.
+#endif
+    uint64_t sourceFrames = 0;
+    bool useFrameGeneration = false;
     try {
-        if (nativeFrameReady) nativeFrameReady(nativeFrameReadyData);
+#ifdef LUDASHI_NATIVE_X11
+        // Latch the newest scene after acquire, so no producer buffer is pinned
+        // throughout a potentially whole-refresh acquire wait.
+        if (nativeFrameReady) sourceFrames = nativeFrameReady(nativeFrameReadyData);
+#endif
+        // Cursor and UI redraws can present the same source frame repeatedly.
+        // Keep them out of the LSFG pacer and interpolation history.
+        useFrameGeneration = sourceFrames != frameGenSubmittedSourceFrames && frameGenerationActive();
+        if (useFrameGeneration) {
+            // LSFG reuses its history and intermediate images across frame slots.
+            const uint32_t previousSlot = (currentFrame + MAX_FRAMES_IN_FLIGHT - 1) % MAX_FRAMES_IN_FLIGHT;
+            const VkFence previousFence = inFlightFences[previousSlot];
+            const VkResult previousStatus = vk_.GetFenceStatus
+                ? vk_.GetFenceStatus(device, previousFence) : VK_NOT_READY;
+            if (previousStatus != VK_SUCCESS &&
+                (previousStatus != VK_NOT_READY ||
+                 vk_.WaitForFences(device, 1, &previousFence, VK_TRUE, UINT64_MAX) != VK_SUCCESS))
+                throw std::runtime_error("frame generation fence wait");
+        }
     } catch (...) {
         // Acquire already signaled its semaphore. Recover through the existing
-        // swapchain path before another acquire can reuse it after an import error.
+        // swapchain path before another acquire can reuse it.
         fbResized.store(true);
         swapchainRetryPending.store(true);
         throw;
     }
-#endif
+    uint32_t generatedCount = 0;
     float ox,oy,sx,sy,cw,ch;
     short ptrX,ptrY,curHotX,curHotY,curW,curH; bool curVis;
     VkBuffer curUpload=VK_NULL_HANDLE; bool hasCurUpload=false;
@@ -1672,11 +1677,10 @@ void VulkanRendererContext::renderFrame() {
     {
         std::lock_guard<std::mutex> lk(renderMutex);
 
-        // Sample the source count after the native adapter has latched the scene.
         if (useFrameGeneration) {
-            generatedCount = std::min({vkr_lsfg_plan(frameGen, frameGenCapacity(),
-                frameGenSourceFrames.load(std::memory_order_relaxed)),
-                frameGenCapacity(), MAX_FRAMEGEN_GENERATIONS});
+            const uint32_t capacity = frameGenCapacity();
+            generatedCount = std::min({vkr_lsfg_plan(frameGen, capacity, sourceFrames),
+                capacity, MAX_FRAMEGEN_GENERATIONS});
         }
 
         // Pin the draw list before releasing renderMutex: removeWindow may run
@@ -1873,6 +1877,7 @@ void VulkanRendererContext::renderFrame() {
         swapchainRetryPending.store(true);
         return;
     }
+    if (useFrameGeneration) frameGenSubmittedSourceFrames = sourceFrames;
 #ifdef LUDASHI_NATIVE_X11
     nativeGpuPending[currentFrame] = nativeTrace && nativeGpuQueries != VK_NULL_HANDLE;
 #endif
@@ -2305,10 +2310,6 @@ void VulkanRendererContext::configureFrameGeneration(bool enabled, const char* c
             }
         }
     }
-}
-
-void VulkanRendererContext::setFrameGenerationSourceCount(uint64_t count) {
-    frameGenSourceFrames.store(count, std::memory_order_relaxed);
 }
 
 bool VulkanRendererContext::isFrameGenerationSupported() const {

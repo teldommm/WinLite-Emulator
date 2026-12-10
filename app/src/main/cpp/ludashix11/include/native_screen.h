@@ -109,7 +109,7 @@ public:
     sp<NativeDrawable> CreateDrawable(u16, u16, AHardwareBuffer*);
     void UpdateSurface(ANativeWindow*);
     void UpdateCursor(const sp<NativeDrawable>&, s16, s16);
-    void PostInvalidate(sp<PresentTicket> present = {});
+    void PostInvalidate(sp<PresentTicket> present = {}, const NativeDrawable* updatedDrawable = nullptr);
     // Serialize CPU writes with snapshot selection. Pending scenes do not need
     // an immutable copy; frames already selected for the GPU still do.
     template<class Write> void MutateDrawable(NativeDrawable* drawable, const Write& write) {
@@ -195,6 +195,7 @@ private:
         void Reindex();
         NativeEntry* FindEntry(u32 window);
         bool IsEntryVisible(const NativeEntry&) const;
+        bool IsSoftwareDrawableVisible(const NativeDrawable*) const;
         std::vector<std::pair<u32, size_t>> entriesByWindow;
     };
     struct Timing {

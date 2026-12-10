@@ -264,7 +264,12 @@ void NativeScreen::MutateDrawable(NativeDrawable* drawable, const void* callback
             rebuild = image->PublishContent() || !sceneCurrent;
             // Already updated the retained pixels above. Publish the repaint in
             // the same critical section so Draw never sees a half-patched scene.
-            if (!rebuild && visible && !std::exchange(dirty, true)) cv.notify_one();
+            if (!rebuild && visible) {
+                if (visualOptions.frameGen && latest.IsSoftwareDrawableVisible(image)) {
+                    ++latest.frameGenSourceFrames;
+                }
+                if (!std::exchange(dirty, true)) cv.notify_one();
+            }
             if (!rebuild && DiagnosticsEnabled()) {
                 auto& counter = visible ? metricDrawablePatches : metricOffscreenWrites;
                 counter.fetch_add(1, std::memory_order_relaxed);
@@ -272,7 +277,7 @@ void NativeScreen::MutateDrawable(NativeDrawable* drawable, const void* callback
         }
     }
     StartupDrawableUpdated(drawable);
-    if (rebuild) PostInvalidate();
+    if (rebuild) PostInvalidate({}, image);
 }
 void NativeScreen::Scene::Reindex() {
     if (entries.size() < 2) return;
@@ -326,7 +331,14 @@ bool NativeScreen::Scene::IsEntryVisible(const NativeEntry& entry) const {
     }
     return true;
 }
-void NativeScreen::PostInvalidate(sp<PresentTicket> present) {
+bool NativeScreen::Scene::IsSoftwareDrawableVisible(const NativeDrawable* drawable) const {
+    // A pixmap with a Present ticket is counted when the producer presents it.
+    return std::ranges::any_of(entries, [&](const auto& entry) {
+        return !entry.ticket && entry.drawable.get() == drawable && IsEntryVisible(entry);
+    });
+}
+
+void NativeScreen::PostInvalidate(sp<PresentTicket> present, const NativeDrawable* updatedDrawable) {
     const bool trace = DiagnosticsEnabled();
     if (trace) metricSceneBuilds.fetch_add(1, std::memory_order_relaxed);
     Scene frame;
@@ -354,6 +366,9 @@ void NativeScreen::PostInvalidate(sp<PresentTicket> present) {
         const auto* entry = frame.FindEntry(present->window);
         if (entry && entry->ticket == present && frame.IsEntryVisible(*entry))
             ++frame.frameGenSourceFrames;
+    } else if (visualOptions.frameGen && updatedDrawable &&
+               frame.IsSoftwareDrawableVisible(updatedDrawable)) {
+        ++frame.frameGenSourceFrames;
     }
     // Entries retain their Present tickets independently. This separate list
     // measures queue time and coalescing; it never controls protocol release.

@@ -147,8 +147,6 @@ public:
         // Never enter renderFrame's slot wait while the prior submission is still
         // running. Let the producer continue and retain the last valid scene.
         if (!ReadyToDraw()) return false;
-        if (context->isFrameGenerationEnabled())
-            context->setFrameGenerationSourceCount(frame.frameGenSourceFrames);
         const uint32_t slot = context->currentFrame;
         struct Binding {
             LudashiRenderer* renderer;
@@ -156,12 +154,11 @@ public:
             const NativeFrameLatch* latch;
         } binding{this, &frame, &latch};
         context->nativeFrameReadyData = &binding;
-        context->nativeFrameReady = [](void* value) {
+        context->nativeFrameReady = [](void* value) -> uint64_t {
             auto& b = *static_cast<Binding*>(value);
             if (*b.latch) (*b.latch)(*b.frame);
             b.renderer->UpdateScene(*b.frame);
-            if (b.renderer->context->isFrameGenerationEnabled())
-                b.renderer->context->setFrameGenerationSourceCount(b.frame->frameGenSourceFrames);
+            return b.frame->frameGenSourceFrames;
         };
         struct ClearBinding {
             VulkanRendererContext* context;

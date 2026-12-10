@@ -151,7 +151,7 @@ public class WinlatorHUD extends View {
     };
 
     private float TS, TSR, PAD, CORNER;
-    private float horizontalGraphWidth, minVerticalGraphWidth;
+    private float horizontalGraphWidth, standaloneVerticalGraphWidth;
     private float wHorizontalPercent, wHorizontalTemp, wHorizontalPower;
     private float wHorizontalFps, wHorizontalAvg;
     private float textBaselineOffset, rendererBaselineOffset, separatorBaselineOffset, separatorTextOffset;
@@ -307,7 +307,7 @@ public class WinlatorHUD extends View {
         float density = context.getResources().getDisplayMetrics().density;
         TS = 12f * density;
         horizontalGraphWidth = 84f * density;
-        minVerticalGraphWidth = 84f * density;
+        standaloneVerticalGraphWidth = 84f * density;
         TSR = 11f * density;
         PAD = 6f * density;
         CORNER = 5f * density;
@@ -1388,7 +1388,8 @@ public class WinlatorHUD extends View {
     }
 
     private float measureVerticalWidth() {
-        float width = PAD * 2;
+        float padding = PAD * 2;
+        float width = padding;
 
         if ((showMask & SHOW_RENDERER) != 0) {
             width = Math.max(width, PAD * 2 + wDynRend);
@@ -1415,11 +1416,12 @@ public class WinlatorHUD extends View {
             width = Math.max(width,
                     PAD * 2 + wLabelRam + wVal100pct);
         }
+        boolean showCharge = (showMask & SHOW_CHARGE_STATE) != 0 && layoutCharging;
         if ((showMask & SHOW_POWER) != 0) {
             float row = wLabelPwr + wValWatt;
-            if ((showMask & SHOW_CHARGE_STATE) != 0) row += wChg;
+            if (showCharge) row += wChg;
             width = Math.max(width, PAD * 2 + row);
-        } else if ((showMask & SHOW_CHARGE_STATE) != 0) {
+        } else if (showCharge) {
             width = Math.max(width, PAD * 2 + wChgStandalone);
         }
         if ((showMask & SHOW_BATTERY_TEMP) != 0) {
@@ -1437,8 +1439,8 @@ public class WinlatorHUD extends View {
             }
             width = Math.max(width, PAD * 2 + row);
         }
-        if ((showMask & SHOW_FRAME_GRAPH) != 0) {
-            width = Math.max(width, PAD * 2 + minVerticalGraphWidth);
+        if (width == padding && (showMask & SHOW_FRAME_GRAPH) != 0) {
+            return padding + standaloneVerticalGraphWidth;
         }
         return width;
     }

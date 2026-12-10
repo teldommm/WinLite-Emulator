@@ -435,7 +435,7 @@ void VulkanRendererContext::recordCmdBuf(VkCommandBuffer cb, uint32_t imgIdx,
         FrameGenTarget& realTarget = frameGenTargets[currentFrame];
         processFrameGeneration(cb, realTarget.image, generatedCount);
         if (frameGenSwapchainStorage && generatedCount > 0) {
-            generateFrameGeneration(cb, 0, 0, swapchainImages[imgIdx], swapchainViews[imgIdx]);
+            generateFrameGeneration(cb, 0, imgIdx, swapchainImages[imgIdx], swapchainViews[imgIdx]);
             transitionGeneratedSwapchainImage(cb, swapchainImages[imgIdx]);
         } else {
             for (uint32_t generation = 0; generation < generatedCount; generation++) {

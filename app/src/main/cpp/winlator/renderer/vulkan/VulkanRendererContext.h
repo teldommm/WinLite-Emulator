@@ -134,7 +134,7 @@ static constexpr uint32_t MAX_FRAMEGEN_GENERATIONS = 3;
 static constexpr uint32_t MAX_FRAMEGEN_TARGETS =
     MAX_FRAMES_IN_FLIGHT + MAX_FRAMEGEN_GENERATIONS;
 
-struct VkrWfg;
+struct VkrLsfg;
 
 struct WindowPushConstants      { float ndcX0, ndcY0, ndcX1, ndcY1; int useTexAlpha;
                                   float _pad[7];
@@ -244,12 +244,12 @@ public:
     void setSharpness(float s);
     void setSwapRB(bool enabled);
     void setPresentMode(VkPresentModeKHR mode);
-    void configureFrameGeneration(bool enabled,
+    void configureFrameGeneration(bool enabled, const char* cachePath,
                                   int multiplier, int targetRate,
                                   int flowScalePercent, float refreshRate);
     // Engine is selected before enabling and stays fixed for this session.
     bool frameGenerationDeviceSupported() const {
-        return wfgDeviceSupported;
+        return frameGenDeviceSupported;
     }
     void processFrameGeneration(VkCommandBuffer cb, VkImage source, uint32_t generatedCount);
     void generateFrameGeneration(VkCommandBuffer cb, uint32_t generation, uint32_t targetIndex,
@@ -411,9 +411,10 @@ public:
     uint32_t                 currentFrame = 0;
 
     std::vector<FrameGenTarget> frameGenTargets;
-    VkrWfg* wfg = nullptr;
-    bool wfgDeviceSupported = false;
-    bool wfgDispatchReady = false;
+    VkrLsfg* frameGen = nullptr;
+    std::string frameGenCachePath;
+    bool frameGenDeviceSupported = false;
+    bool frameGenShaderFloat16 = false;
     bool frameGenCompositeFormatSupported = false;
     bool graphicsQueueSupportsCompute = false;
     bool frameGenSurfaceSupported = false;

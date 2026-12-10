@@ -10,7 +10,7 @@
 #include <chrono>
 #include <inttypes.h>
 #include <dlfcn.h>
-#include "wfg/vkr_wfg.h"
+#include "lsfg/vkr_lsfg.h"
 #include "window_vert.h"
 #include "window_frag.h"
 #include "window_sgsr_frag.h"
@@ -406,8 +406,14 @@ void VulkanRendererContext::createLogicalDevice() {
     VkPhysicalDeviceProperties props{};
     vk_.GetPhysicalDeviceProperties(physicalDevice, &props);
 
+    VkPhysicalDeviceShaderFloat16Int8Features float16Probe{};
+    float16Probe.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES;
+    VkPhysicalDeviceVulkanMemoryModelFeatures memoryModelProbe{};
+    memoryModelProbe.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_MEMORY_MODEL_FEATURES;
+    memoryModelProbe.pNext = &float16Probe;
     VkPhysicalDeviceFeatures2 featureProbe{};
     featureProbe.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+    featureProbe.pNext = props.apiVersion >= VK_API_VERSION_1_3 ? &memoryModelProbe : nullptr;
     if (vk_.GetPhysicalDeviceFeatures2)
         vk_.GetPhysicalDeviceFeatures2(physicalDevice, &featureProbe);
 
@@ -436,17 +442,36 @@ void VulkanRendererContext::createLogicalDevice() {
         }
     }
 
-    wfgDeviceSupported = props.apiVersion >= VK_API_VERSION_1_1 && graphicsQueueSupportsCompute &&
-        frameGenCompositeFormatSupported &&
+    frameGenDeviceSupported = props.apiVersion >= VK_API_VERSION_1_3 && graphicsQueueSupportsCompute &&
+        formatsSupported && memoryModelProbe.vulkanMemoryModel == VK_TRUE &&
+        featureProbe.features.shaderStorageImageWriteWithoutFormat == VK_TRUE &&
         featureProbe.features.shaderStorageImageExtendedFormats == VK_TRUE;
 
     VkPhysicalDeviceFeatures enabledFeatures{};
-    if (wfgDeviceSupported)
+    VkPhysicalDeviceVulkanMemoryModelFeatures memoryModelEnable{};
+    memoryModelEnable.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_MEMORY_MODEL_FEATURES;
+    VkPhysicalDeviceShaderFloat16Int8Features float16Enable{};
+    float16Enable.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES;
+    void* featureChain = nullptr;
+    if (frameGenDeviceSupported) {
+        enabledFeatures.shaderStorageImageWriteWithoutFormat = VK_TRUE;
         enabledFeatures.shaderStorageImageExtendedFormats = VK_TRUE;
+        memoryModelEnable.vulkanMemoryModel = VK_TRUE;
+        memoryModelEnable.pNext = featureChain;
+        featureChain = &memoryModelEnable;
+        if (float16Probe.shaderFloat16 == VK_TRUE) {
+            float16Enable.shaderFloat16 = VK_TRUE;
+            float16Enable.pNext = featureChain;
+            featureChain = &float16Enable;
+            frameGenShaderFloat16 = true;
+        }
+    }
+
     VkDeviceCreateInfo ci{}; ci.sType=VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
     ci.pQueueCreateInfos=&qi; ci.queueCreateInfoCount=1;
     ci.enabledExtensionCount=(uint32_t)extList.size(); ci.ppEnabledExtensionNames=extList.data();
     ci.pEnabledFeatures = &enabledFeatures;
+    ci.pNext = featureChain;
     if (vk_.CreateDevice(physicalDevice,&ci,nullptr,&device)!=VK_SUCCESS) throw std::runtime_error("device");
     vk_.GetDeviceProcAddr = (PFN_vkGetDeviceProcAddr)gipa(instance, "vkGetDeviceProcAddr");
     loadDeviceDispatch();
@@ -584,6 +609,8 @@ void VulkanRendererContext::createSwapchain() {
     vk_.GetSwapchainImagesKHR(device,swapchain,&imgCount,nullptr);
     swapchainImages.resize(imgCount); vk_.GetSwapchainImagesKHR(device,swapchain,&imgCount,swapchainImages.data());
     swapchainImages.resize(imgCount);
+    // Each direct output needs its own descriptor slot.
+    if (imgCount > VKR_LSFG_MAX_TARGETS) frameGenSwapchainStorage = false;
     RLOG("swapchain created: %dx%d format=%d presentMode=%d compositeAlpha=%d imgCount=%u",
         swapchainExt.width,swapchainExt.height,(int)swapchainFmt,(int)presentMode,(int)compositeAlpha,imgCount);
     swapchainViews.resize(imgCount);
@@ -961,7 +988,7 @@ uint32_t VulkanRendererContext::frameGenCapacity() const {
 
 bool VulkanRendererContext::frameGenerationActive() const {
     if (!frameGenRequested || !frameGenerationDeviceSupported() || !frameGenSurfaceSupported ||
-        !frameGenPrepared || !wfg || frameGenCapacity() == 0 ||
+        !frameGenPrepared || !frameGen || frameGenCapacity() == 0 ||
         frameGenRenderDoneSems.size() != swapchainImages.size()) {
         return false;
     }
@@ -1052,7 +1079,10 @@ bool VulkanRendererContext::createFrameGenTargets(uint32_t count) {
 }
 
 void VulkanRendererContext::destroyFrameGenTargets() {
-    if (wfg) vkr_wfg_forget_targets(wfg);
+    if (frameGen) {
+        vkr_lsfg_forget_targets(frameGen);
+        vkr_lsfg_reset(frameGen);
+    }
     for (FrameGenTarget& target : frameGenTargets) {
         if (target.framebuffer != VK_NULL_HANDLE)
             vk_.DestroyFramebuffer(device, target.framebuffer, nullptr);
@@ -1070,31 +1100,45 @@ void VulkanRendererContext::destroyFrameGenTargets() {
 void VulkanRendererContext::destroyFrameGeneration() {
     destroyFrameGenTargets();
     frameGenPrepared = false;
-    if (wfg) { vkr_wfg_destroy(wfg); wfg = nullptr; }
+    vkr_lsfg_destroy(frameGen);
+    frameGen = nullptr;
     frameGenGeneratedFrames.store(0, std::memory_order_relaxed);
 }
 
 bool VulkanRendererContext::ensureFrameGenerationResources() {
     if (!frameGenRequested || !frameGenerationDeviceSupported() || !frameGenSurfaceSupported ||
-        frameGenCapacity() == 0) {
+        frameGenCachePath.empty() || frameGenCapacity() == 0) {
         frameGenPrepared = false;
         return false;
     }
 
-    if (!wfgDispatchReady) {
-        wfgDispatchReady = vkr_wfg_bind_dispatch(gipa, instance);
-        if (!wfgDispatchReady) return false;
+    if (!frameGen) {
+        std::string firstPath = frameGenCachePath;
+        const std::string fp16Name = "shaders-fp16.cache";
+        const size_t fp16At = firstPath.rfind(fp16Name);
+        if (!frameGenShaderFloat16 && fp16At != std::string::npos)
+            firstPath.replace(fp16At, fp16Name.size(), "shaders-fp32.cache");
+
+        frameGen = vkr_lsfg_create(device, physicalDevice, gipa, instance, firstPath.c_str(), frameGenShaderFloat16);
+        if (!frameGen && firstPath != frameGenCachePath)
+            frameGen = vkr_lsfg_create(device, physicalDevice, gipa, instance, frameGenCachePath.c_str(), frameGenShaderFloat16);
+        if (!frameGen && fp16At != std::string::npos && firstPath == frameGenCachePath) {
+            std::string fallback = frameGenCachePath;
+            fallback.replace(fp16At, fp16Name.size(), "shaders-fp32.cache");
+            frameGen = vkr_lsfg_create(device, physicalDevice, gipa, instance, fallback.c_str(), frameGenShaderFloat16);
+        }
+        if (!frameGen) return false;
     }
-    if (!wfg) wfg = vkr_wfg_create(device, physicalDevice);
-    if (!wfg) return false;
-    vkr_wfg_configure(wfg, frameGenMultiplier, frameGenTargetRate,
-                      static_cast<uint32_t>(std::lround(frameGenFlowScale * 100.f)),
-                      frameGenRefreshRate);
+
     const uint32_t count = MAX_FRAMES_IN_FLIGHT +
         (frameGenSwapchainStorage ? 0u : frameGenCapacity());
     if (!createFrameGenTargets(count)) return false;
-    vkr_wfg_forget_targets(wfg);
-    frameGenPrepared = vkr_wfg_prepare(wfg, swapchainExt.width, swapchainExt.height, swapchainFmt);
+    vkr_lsfg_configure(frameGen, frameGenMultiplier, frameGenTargetRate,
+                       frameGenFlowScale, frameGenRefreshRate);
+    vkr_lsfg_set_guest_extent(frameGen, static_cast<uint32_t>(std::max(containerWidth, 1)),
+                              static_cast<uint32_t>(std::max(containerHeight, 1)));
+
+    frameGenPrepared = vkr_lsfg_prepare(frameGen, swapchainExt.width, swapchainExt.height, swapchainFmt);
     return frameGenPrepared;
 }
 
@@ -1128,10 +1172,8 @@ void VulkanRendererContext::recordFrameGenOutputCmd(VkCommandBuffer cb,
         throw std::runtime_error("begin framegen output cmdbuf");
 
     if (frameGenSwapchainStorage && output < generatedCount) {
-        // Every preceding generated submission is fenced before this command
-        // is recorded, so one descriptor target can be rebound safely.  This
-        // keeps the direct path independent of the swapchain image count.
-        generateFrameGeneration(cb, output, 0, swapchainImages[swapchainIndex],
+        // LSFG descriptors are keyed to the acquired swapchain image.
+        generateFrameGeneration(cb, output, swapchainIndex, swapchainImages[swapchainIndex],
                                 swapchainViews[swapchainIndex]);
         transitionGeneratedSwapchainImage(cb, swapchainImages[swapchainIndex]);
     } else {
@@ -1561,7 +1603,18 @@ void VulkanRendererContext::renderFrame() {
         retirePending.store(!deleteQueue.empty(),std::memory_order_release);
     }
 
-    bool useFrameGeneration = frameGenRequested && frameGenerationActive();
+    const bool useFrameGeneration = frameGenRequested && frameGenerationActive();
+    if (useFrameGeneration) {
+        // LSFG reuses its history and intermediate images across frame slots.
+        const uint32_t previousSlot = (currentFrame + MAX_FRAMES_IN_FLIGHT - 1) % MAX_FRAMES_IN_FLIGHT;
+        const VkFence previousFence = inFlightFences[previousSlot];
+        const VkResult previousStatus = vk_.GetFenceStatus
+            ? vk_.GetFenceStatus(device, previousFence) : VK_NOT_READY;
+        if (previousStatus != VK_SUCCESS &&
+            (previousStatus != VK_NOT_READY ||
+             vk_.WaitForFences(device, 1, &previousFence, VK_TRUE, UINT64_MAX) != VK_SUCCESS))
+            throw std::runtime_error("frame generation fence wait");
+    }
     uint32_t generatedCount = 0;
 
     uint32_t imgIdx;
@@ -1621,10 +1674,9 @@ void VulkanRendererContext::renderFrame() {
 
         // Sample the source count after the native adapter has latched the scene.
         if (useFrameGeneration) {
-            generatedCount = std::min({vkr_wfg_plan(wfg, frameGenCapacity(),
-                frameGenSourceFrames.load(std::memory_order_relaxed), frameGenRefreshRate),
+            generatedCount = std::min({vkr_lsfg_plan(frameGen, frameGenCapacity(),
+                frameGenSourceFrames.load(std::memory_order_relaxed)),
                 frameGenCapacity(), MAX_FRAMEGEN_GENERATIONS});
-            if (!vkr_wfg_needs_history(wfg)) useFrameGeneration = false;
         }
 
         // Pin the draw list before releasing renderMutex: removeWindow may run
@@ -2164,7 +2216,7 @@ void VulkanRendererContext::setPresentMode(VkPresentModeKHR mode) {
     fbResized.store(true);
 }
 
-void VulkanRendererContext::configureFrameGeneration(bool enabled,
+void VulkanRendererContext::configureFrameGeneration(bool enabled, const char* cachePath,
                                                        int multiplier, int targetRate,
                                                        int flowScalePercent,
                                                        float refreshRate) {
@@ -2177,6 +2229,9 @@ void VulkanRendererContext::configureFrameGeneration(bool enabled,
     std::unique_lock<std::shared_mutex> frameLock(frameMutex);
     std::lock_guard<std::mutex> renderLock(renderMutex);
 
+    const std::string newCachePath = cachePath ? cachePath : "";
+    enabled = enabled && !newCachePath.empty();
+    const bool cacheChanged = frameGenCachePath != newCachePath;
     const uint32_t oldExtra = desiredFrameGenGenerations();
     const bool requestChanged = frameGenRequested != enabled;
     const bool settingsChanged = frameGenMultiplier != newMultiplier ||
@@ -2184,6 +2239,7 @@ void VulkanRendererContext::configureFrameGeneration(bool enabled,
         frameGenRefreshRate != newRefreshRate;
 
     frameGenRequested = enabled;
+    frameGenCachePath = newCachePath;
     frameGenMultiplier = newMultiplier;
     frameGenTargetRate = newTargetRate;
     frameGenFlowScale = newFlowScale;
@@ -2191,12 +2247,12 @@ void VulkanRendererContext::configureFrameGeneration(bool enabled,
     const bool topologyChanged = requestChanged ||
         (enabled && oldExtra != desiredFrameGenGenerations());
 
-    if (!requestChanged && !settingsChanged) return;
+    if (!requestChanged && !cacheChanged && !settingsChanged) return;
     // Disabled settings are only pending CPU state; no GPU drain or repaint.
     if ((!enabled && !requestChanged) || device == VK_NULL_HANDLE) return;
 
     vk_.DeviceWaitIdle(device);
-    if (!enabled) destroyFrameGeneration();
+    if (!enabled || cacheChanged) destroyFrameGeneration();
 
     if (topologyChanged && swapchain != VK_NULL_HANDLE) {
         cleanupSwapchain();
@@ -2226,7 +2282,13 @@ void VulkanRendererContext::configureFrameGeneration(bool enabled,
             }
         }
     } else if (enabled && swapchain != VK_NULL_HANDLE) {
-        if (!ensureFrameGenerationResources()) {
+        bool prepared = false;
+        try {
+            prepared = ensureFrameGenerationResources();
+        } catch (const std::exception& error) {
+            FGLOG_E("LSFG: resource update failed: %s", error.what());
+        }
+        if (!prepared) {
             FGLOG_E("Frame generation: unable to apply settings");
             frameGenRequested = false;
             destroyFrameGeneration();

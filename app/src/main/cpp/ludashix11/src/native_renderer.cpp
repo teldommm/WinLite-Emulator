@@ -77,7 +77,7 @@ public:
         context->setPerfHintEnabled(options.perfHint);
         const int target = options.targetRate == -1 ? int(std::round(options.refresh)) : options.targetRate;
         context->configureFrameGeneration(options.frameGen && context->isFrameGenerationSupported(),
-            options.multiplier, target, options.flowScale, options.refresh);
+            options.frameGenCachePath.c_str(), options.multiplier, target, options.flowScale, options.refresh);
     }
     NativeVisualState VisualState() const override {
         if (!context || context->surfaceDetached.load()) return {};

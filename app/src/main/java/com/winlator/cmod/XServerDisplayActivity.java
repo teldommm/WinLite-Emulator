@@ -91,7 +91,8 @@ import com.winlator.cmod.math.XForm;
 import com.winlator.cmod.midi.MidiHandler;
 import com.winlator.cmod.midi.MidiManager;
 import com.winlator.cmod.ui.GraphicsPanelCallbacks;
-import com.winlator.cmod.ui.WfgPanelState;
+import com.winlator.cmod.ui.LsfgPanelState;
+import com.winlator.cmod.lsfg.LosslessScaling;
 import com.winlator.cmod.ui.GraphicsPanelState;
 import com.winlator.cmod.ui.GraphicsSidebarPanelHost;
 import com.winlator.cmod.ui.GraphicsSidebarPanelKt;
@@ -202,7 +203,7 @@ public class XServerDisplayActivity extends AppCompatActivity {
     private boolean graphicsUpscalerEnabled;
     private int graphicsUpscalerModeIndex;
     private int graphicsPostFxModeIndex;
-    private WfgPanelState wfgSettings;
+    private LsfgPanelState lsfgSettings;
     private int graphicsSharpnessPercent = 50;
     private int graphicsReshadeStrength = 65;
     // Id of the bundled assets/graphics_driver/wrapper_wl.tzst; bump it with every new wrapper build.
@@ -1454,22 +1455,23 @@ public class XServerDisplayActivity extends AppCompatActivity {
                 : (container != null ? container.getRendererFilterMode() : 0));
         vkRenderer.setPerfHintEnabled(shortcut != null ? shortcut.isPerfHintEnabled()
                 : (container != null && container.isPerfHintEnabled()));
-        String targetRate = readWfgTargetRate();
-        String flowScale = readWfgFlowScale();
+        // Keep the existing extra keys so container and shortcut presets carry over to LSFG.
+        String targetRate = readLsfgTargetRate();
+        String flowScale = readLsfgFlowScale();
         String customTargetFps = readGraphicsExtra("wfgCustomTargetFps");
-        final WfgPanelState wfg = new WfgPanelState(
+        final LsfgPanelState lsfg = new LsfgPanelState(
                 "1".equals(readGraphicsExtra("wfgEnabled")),
                 "-1".equals(targetRate) ? -1 : parsePositiveOrZero(targetRate),
                 parsePositiveOrZero(readGraphicsExtra("wfgMultiplier")),
                 parsePositiveOrZero(flowScale),
-                customTargetFps.isEmpty() ? WfgPanelState.DEFAULT_TARGET_FPS : parsePositiveOrZero(customTargetFps));
-        wfgSettings = wfg;
-        vkRenderer.setOnWfgRejected(() -> {
-            wfg.setEnabled(false);
-            saveWfgSettings(wfg, false);
-            Toast.makeText(this, R.string.ui_wfg_unavailable, Toast.LENGTH_SHORT).show();
+                customTargetFps.isEmpty() ? LsfgPanelState.DEFAULT_TARGET_FPS : parsePositiveOrZero(customTargetFps));
+        lsfgSettings = lsfg;
+        vkRenderer.setOnLsfgRejected(() -> {
+            lsfg.setEnabled(false);
+            saveLsfgSettings(lsfg, false);
+            Toast.makeText(this, R.string.ui_lsfg_unavailable, Toast.LENGTH_SHORT).show();
         });
-        vkRenderer.setWfgSettings(wfg.getEnabled(), wfg.getMultiplier(), wfg.getTargetRate(), wfg.getFlowScale());
+        applyLsfgSettings(vkRenderer, lsfg);
 
         return vkRenderer;
     }
@@ -2053,7 +2055,7 @@ public class XServerDisplayActivity extends AppCompatActivity {
             if (initPFX > 0) vkRenderer.setPostFXMode(initPFX);
         }
 
-        WfgPanelState wfg = wfgSettings;
+        LsfgPanelState lsfg = lsfgSettings;
         GraphicsPanelState state = new GraphicsPanelState(
                 initialFpsLimit,
                 upscalerOn,
@@ -2064,7 +2066,7 @@ public class XServerDisplayActivity extends AppCompatActivity {
                 graphicsReshadeStrength,
                 gpuTurboMenuVisible,
                 gpuTurboWanted,
-                wfg
+                lsfg
         );
 
         GraphicsPanelCallbacks callbacks = new GraphicsPanelCallbacks() {
@@ -2143,10 +2145,10 @@ public class XServerDisplayActivity extends AppCompatActivity {
             }
 
             @Override
-            public void onWfgChanged(boolean qualitySelected) {
+            public void onLsfgChanged(boolean qualitySelected) {
                 if (vkRenderer != null)
-                    vkRenderer.setWfgSettings(wfg.getEnabled(), wfg.getMultiplier(), wfg.getTargetRate(), wfg.getFlowScale());
-                saveWfgSettings(wfg, qualitySelected);
+                    applyLsfgSettings(vkRenderer, lsfg);
+                saveLsfgSettings(lsfg, qualitySelected);
             }
 
             @Override
@@ -2161,25 +2163,40 @@ public class XServerDisplayActivity extends AppCompatActivity {
         GraphicsSidebarPanelHost.attach(ingameSidebar, R.id.LLSubGraphics, state, callbacks);
     }
 
-    private String readWfgTargetRate() {
+    private void applyLsfgSettings(NativeX11View renderer, LsfgPanelState settings) {
+        String cachePath = null;
+        if (settings.getEnabled()) {
+            java.io.File cache = LosslessScaling.resolveCacheFile(this, true);
+            if (cache == null) {
+                settings.setEnabled(false);
+                Toast.makeText(this, R.string.ui_lsfg_import_required, Toast.LENGTH_SHORT).show();
+            } else {
+                cachePath = cache.getAbsolutePath();
+            }
+        }
+        renderer.setLsfgSettings(cachePath, settings.getMultiplier(), settings.getTargetRate(),
+                settings.getFlowScale());
+    }
+
+    private String readLsfgTargetRate() {
         if (shortcut != null && shortcut.getExtra("wfgTargetRate", "").isEmpty()) {
             String mode = shortcut.getExtra("wfgTargetMode", "");
-            if (!mode.isEmpty()) return legacyWfgTargetRate(mode, shortcut.getExtra("wfgTargetFps", ""));
+            if (!mode.isEmpty()) return legacyLsfgTargetRate(mode, shortcut.getExtra("wfgTargetFps", ""));
         }
         String rate = readGraphicsExtra("wfgTargetRate");
         return rate.isEmpty()
-                ? legacyWfgTargetRate(readGraphicsExtra("wfgTargetMode"), readGraphicsExtra("wfgTargetFps"))
+                ? legacyLsfgTargetRate(readGraphicsExtra("wfgTargetMode"), readGraphicsExtra("wfgTargetFps"))
                 : rate;
     }
 
-    private String legacyWfgTargetRate(String mode, String fps) {
+    private String legacyLsfgTargetRate(String mode, String fps) {
         if (!"1".equals(mode)) return "0";
         if ("0".equals(fps.trim())) return "-1";
         int target = parsePositiveOrZero(fps);
-        return String.valueOf(target > 0 ? target : WfgPanelState.DEFAULT_TARGET_FPS);
+        return String.valueOf(target > 0 ? target : LsfgPanelState.DEFAULT_TARGET_FPS);
     }
 
-    private String readWfgFlowScale() {
+    private String readLsfgFlowScale() {
         if (shortcut != null && shortcut.getExtra("wfgFlowScale", "").isEmpty()) {
             String quality = shortcut.getExtra("wfgQuality", "");
             if (!quality.isEmpty()) return "0".equals(quality) ? "50" : "70";
@@ -2189,25 +2206,25 @@ public class XServerDisplayActivity extends AppCompatActivity {
         return "0".equals(readGraphicsExtra("wfgQuality")) ? "50" : "70";
     }
 
-    private void saveWfgSettings(WfgPanelState wfg, boolean qualitySelected) {
-        String enabled = wfg.getEnabled() ? "1" : "0";
-        String multiplier = String.valueOf(wfg.getMultiplier());
-        String target = String.valueOf(wfg.getTargetRate());
-        String customTarget = String.valueOf(wfg.getTargetFps());
+    private void saveLsfgSettings(LsfgPanelState lsfg, boolean qualitySelected) {
+        String enabled = lsfg.getEnabled() ? "1" : "0";
+        String multiplier = String.valueOf(lsfg.getMultiplier());
+        String target = String.valueOf(lsfg.getTargetRate());
+        String customTarget = String.valueOf(lsfg.getTargetFps());
         // Store a quality preset only when the user chooses one.
         if (shortcut != null) {
             shortcut.putExtra("wfgEnabled", enabled);
             shortcut.putExtra("wfgMultiplier", multiplier);
             shortcut.putExtra("wfgTargetRate", target);
             shortcut.putExtra("wfgCustomTargetFps", customTarget);
-            if (qualitySelected) shortcut.putExtra("wfgFlowScale", String.valueOf(wfg.getFlowScale()));
+            if (qualitySelected) shortcut.putExtra("wfgFlowScale", String.valueOf(lsfg.getFlowScale()));
             shortcut.saveData();
         } else if (container != null) {
             container.putExtra("wfgEnabled", enabled);
             container.putExtra("wfgMultiplier", multiplier);
             container.putExtra("wfgTargetRate", target);
             container.putExtra("wfgCustomTargetFps", customTarget);
-            if (qualitySelected) container.putExtra("wfgFlowScale", String.valueOf(wfg.getFlowScale()));
+            if (qualitySelected) container.putExtra("wfgFlowScale", String.valueOf(lsfg.getFlowScale()));
             container.saveData();
         }
     }

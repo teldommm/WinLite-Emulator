@@ -554,15 +554,15 @@
     <string name="ui_strength">Strength</string>
     <string name="ui_fps_limit">FPS Limit</string>
     <string name="ui_frame_generation">Frame Generation</string>
-    <string name="ui_wfg_frame_generator">WFG Engine</string>
-    <string name="ui_wfg_motion_quality">Motion Quality</string>
-    <string name="ui_wfg_mode">Frame Generation Mode</string>
-    <string name="ui_wfg_target">Target</string>
-    <string name="ui_wfg_target_fps">Target FPS</string>
-    <string name="ui_wfg_target_fps_hint">0 = Automatic (display)</string>
-    <string name="ui_wfg_balanced">Balanced</string>
-    <string name="ui_wfg_quality">Quality</string>
-    <string name="ui_wfg_unavailable">WFG could not start on this Vulkan device or surface.</string>
+    <string name="ui_lsfg_frame_generator">LSFG Native</string>
+    <string name="ui_lsfg_motion_quality">Motion Quality</string>
+    <string name="ui_lsfg_mode">Frame Generation Mode</string>
+    <string name="ui_lsfg_target">Target</string>
+    <string name="ui_lsfg_target_fps">Target FPS</string>
+    <string name="ui_lsfg_target_fps_hint">0 = Automatic (display)</string>
+    <string name="ui_lsfg_balanced">Balanced</string>
+    <string name="ui_lsfg_quality">Quality</string>
+    <string name="ui_lsfg_unavailable">LSFG could not start on this Vulkan device or surface.</string>
     <string name="ui_max_fps">Max FPS</string>
     <string name="ui_enable_hud">Enable HUD</string>
     <string name="ui_style">Style</string>
@@ -658,4 +658,16 @@
     <string name="ui_components_launch_first">Launch this container once before installing components.</string>
     <string name="ui_components_bundle_error">The component bundle could not be prepared.</string>
     <string name="ui_components_no_journal">No restore history for this component.</string>
+    <string name="ui_lsfg_ultra_performance">Ultra Performance</string>
+    <string name="ui_lsfg_import">Import Lossless.dll</string>
+    <string name="ui_lsfg_import_desc">Required for LSFG Native</string>
+    <string name="ui_lsfg_import_required">Import Lossless.dll in Settings to enable LSFG Native.</string>
+    <string name="ui_lsfg_importing">Importing Lossless.dll…</string>
+    <string name="ui_lsfg_import_ready">Lossless.dll shaders are ready</string>
+    <string name="ui_lsfg_import_unreadable">The selected file could not be read.</string>
+    <string name="ui_lsfg_import_invalid_dll">The selected file is not a valid Windows DLL.</string>
+    <string name="ui_lsfg_import_missing_shaders">The selected file has no supported LSFG shaders.</string>
+    <string name="ui_lsfg_import_invalid_shaders">The LSFG shaders in this file are invalid.</string>
+    <string name="ui_lsfg_import_translation_failed">The LSFG shaders could not be translated.</string>
+    <string name="ui_lsfg_import_cache_error">The LSFG shader cache could not be saved.</string>
 </resources>

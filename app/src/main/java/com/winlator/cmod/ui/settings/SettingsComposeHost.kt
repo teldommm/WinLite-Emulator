@@ -1,5 +1,13 @@
 package com.winlator.cmod.ui.settings
 
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.rememberCoroutineScope
+import com.winlator.cmod.lsfg.LosslessScaling
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.winlator.cmod.ui.theme.ThemedDialogMessage
 import com.winlator.cmod.ui.theme.ThemedDialogActionRow
 import com.winlator.cmod.ui.theme.accentSliderColors
@@ -154,6 +162,38 @@ internal fun SettingsScreen(model: SettingsModel, callbacks: SettingsCallbacks) 
     val landscape = configuration.screenWidthDp > configuration.screenHeightDp
     val activity = context as? MainActivity
     var confirmReinstallImageFs by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    var importing by remember { mutableStateOf(false) }
+    var ready by remember { mutableStateOf(LosslessScaling.resolveCacheFile(context, true) != null) }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null && !importing) {
+            importing = true
+            scope.launch {
+                try {
+                    val status = withContext(Dispatchers.IO) { LosslessScaling.installFrom(context, uri) }
+                    if (status == LosslessScaling.STATUS_OK) ready = true
+                    val message = when (status) {
+                        LosslessScaling.STATUS_OK -> R.string.ui_lsfg_import_ready
+                        LosslessScaling.STATUS_UNREADABLE_FILE -> R.string.ui_lsfg_import_unreadable
+                        LosslessScaling.STATUS_NOT_PORTABLE_EXECUTABLE -> R.string.ui_lsfg_import_invalid_dll
+                        LosslessScaling.STATUS_MISSING_SHADERS -> R.string.ui_lsfg_import_missing_shaders
+                        LosslessScaling.STATUS_INVALID_SHADERS -> R.string.ui_lsfg_import_invalid_shaders
+                        LosslessScaling.STATUS_TRANSLATION_FAILED -> R.string.ui_lsfg_import_translation_failed
+                        else -> R.string.ui_lsfg_import_cache_error
+                    }
+                    Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                } finally {
+                    importing = false
+                }
+            }
+        }
+    }
+
+    val losslessSubtitle = when {
+        importing -> R.string.ui_lsfg_importing
+        ready -> R.string.ui_lsfg_import_ready
+        else -> R.string.ui_lsfg_import_desc
+    }
 
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         if (landscape) {
@@ -183,13 +223,23 @@ internal fun SettingsScreen(model: SettingsModel, callbacks: SettingsCallbacks) 
 
             item("environment-title") { SectionTitle("ENVIRONMENTS") }
             item("containers") {
-                NavigationRow(TablerIcons.Server, uiStr(R.string.ui_containers), uiStr(R.string.ui_create_and_manage_windows_environments), callbacks::onOpenContainers)
+                NavigationRow(TablerIcons.Server, uiStr(R.string.ui_containers), uiStr(R.string.ui_create_and_manage_windows_environments), onClick = callbacks::onOpenContainers)
             }
             item("components") {
-                NavigationRow(TablerIcons.Apps, uiStr(R.string.ui_components), uiStr(R.string.ui_wine_proton_dxvk_vkd3d_and_runtimes), callbacks::onOpenComponents)
+                NavigationRow(TablerIcons.Apps, uiStr(R.string.ui_components), uiStr(R.string.ui_wine_proton_dxvk_vkd3d_and_runtimes), onClick = callbacks::onOpenComponents)
+            }
+            item("lossless-dll") {
+                NavigationRow(
+                    TablerIcons.Download,
+                    uiStr(R.string.ui_lsfg_import),
+                    uiStr(losslessSubtitle),
+                    enabled = !importing
+                ) {
+                    picker.launch(arrayOf("*/*"))
+                }
             }
             item("file-manager") {
-                NavigationRow(TablerIcons.Folder, uiStr(R.string.ui_file_manager), uiStr(R.string.ui_file_manager_desc), callbacks::onOpenFileManager)
+                NavigationRow(TablerIcons.Folder, uiStr(R.string.ui_file_manager), uiStr(R.string.ui_file_manager_desc), onClick = callbacks::onOpenFileManager)
             }
 
             item("presets-title") { SectionTitle("PRESETS") }
@@ -223,8 +273,8 @@ internal fun SettingsScreen(model: SettingsModel, callbacks: SettingsCallbacks) 
             }
 
             item("paths-title") { SectionTitle(uiStr(R.string.ui_path_settings)) }
-            item("winlator-path") { NavigationRow(TablerIcons.Database, uiStr(R.string.ui_winlator_path), model.winlatorPath, callbacks::onChooseWinlatorPath) }
-            item("shortcut-path") { NavigationRow(TablerIcons.FolderOpen, uiStr(R.string.ui_shortcut_export_path), model.shortcutPath, callbacks::onChooseShortcutPath) }
+            item("winlator-path") { NavigationRow(TablerIcons.Database, uiStr(R.string.ui_winlator_path), model.winlatorPath, onClick = callbacks::onChooseWinlatorPath) }
+            item("shortcut-path") { NavigationRow(TablerIcons.FolderOpen, uiStr(R.string.ui_shortcut_export_path), model.shortcutPath, onClick = callbacks::onChooseShortcutPath) }
 
             item("cover-art-title") { SectionTitle(uiStr(R.string.ui_cover_art)) }
             item("cover-art") {
@@ -345,9 +395,16 @@ private fun GroupDivider() {
 }
 
 @Composable
-private fun NavigationRow(icon: ImageVector, title: String, subtitle: String?, onClick: () -> Unit) {
+private fun NavigationRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String?,
+    enabled: Boolean = true,
+    onClick: () -> Unit
+) {
     Surface(
         onClick = onClick,
+        enabled = enabled,
         modifier = Modifier.fillMaxWidth(),
         shape = WinZShapes.Medium,
         color = MaterialTheme.colorScheme.surface,

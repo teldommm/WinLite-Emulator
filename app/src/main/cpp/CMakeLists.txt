@@ -120,11 +120,26 @@ include_directories(
         ${VULKAN_RENDERER_DIR}
 )
 
-add_subdirectory(wfg)
+# LSFG Native ported from Winlator-Ludashi (3c19563f7c2ed1674d1008f41f9ce7f754fc75be).
+add_subdirectory(lsfg-import)
 set(LUDASHI_VULKAN_SOURCES
         winlator/renderer/vulkan/VulkanRendererContext.cpp
         winlator/renderer/vulkan/VulkanRendererFilters.cpp
-        winlator/renderer/vulkan/VulkanRendererWfg.cpp
+        winlator/renderer/vulkan/VulkanRendererLsfg.cpp
+        winlator/renderer/vulkan/vk_dispatch.c
+        winlator/renderer/vulkan/lsfg/lsfg_dll.c
+        winlator/renderer/vulkan/lsfg/lsfg_jni.c
+        winlator/renderer/vulkan/lsfg/lsfg_common.cpp
+        winlator/renderer/vulkan/lsfg/lsfg_shaders.cpp
+        winlator/renderer/vulkan/lsfg/lsfg_mipmaps.cpp
+        winlator/renderer/vulkan/lsfg/lsfg_generate.cpp
+        winlator/renderer/vulkan/lsfg/lsfg_alpha.cpp
+        winlator/renderer/vulkan/lsfg/lsfg_beta.cpp
+        winlator/renderer/vulkan/lsfg/lsfg_gamma.cpp
+        winlator/renderer/vulkan/lsfg/lsfg_delta.cpp
+        winlator/renderer/vulkan/lsfg/lsfg_chain.cpp
+        winlator/renderer/vulkan/lsfg/lsfg_pacer.cpp
+        winlator/renderer/vulkan/lsfg/vkr_lsfg.cpp
         winlator/renderer/perf_hint.cpp
 )
 list(TRANSFORM LUDASHI_VULKAN_SOURCES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")

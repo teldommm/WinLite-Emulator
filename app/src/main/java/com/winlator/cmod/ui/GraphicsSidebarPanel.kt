@@ -43,16 +43,16 @@ data class GraphicsPanelState(
     // GPU Turbo row: shown only when the container/shortcut option is on and the GPU is an Adreno.
     val gpuTurboVisible: Boolean,
     val gpuTurboEnabled: Boolean,
-    val wfg: WfgPanelState
+    val lsfg: LsfgPanelState
 )
 
-private val WFG_MULTIPLIER_LABELS = listOf("2×", "3×", "4×")
-// Stored preset IDs. The renderer maps them to optical flow sizes in wfg_quality.h.
-private const val WFG_DEFAULT_QUALITY = 70
-private val WFG_QUALITIES = listOf(50, WFG_DEFAULT_QUALITY, 100)
-private const val WFG_TARGET_MAX = 165
+private val LSFG_MULTIPLIER_LABELS = listOf("2×", "3×", "4×")
+// Motion estimation scale in percent, using the Ludashi LSFG presets.
+private const val LSFG_DEFAULT_QUALITY = 70
+private val LSFG_QUALITIES = listOf(40, 50, LSFG_DEFAULT_QUALITY, 100)
+private const val LSFG_TARGET_MAX = 165
 
-class WfgPanelState(
+class LsfgPanelState(
     enabled: Boolean,
     initialTargetRate: Int,
     multiplier: Int,
@@ -66,9 +66,9 @@ class WfgPanelState(
     var enabled by mutableStateOf(enabled)
     var targetMode by mutableStateOf(initialTargetRate != 0)
     var multiplier by mutableStateOf(multiplier.coerceIn(2, 4))
-    var flowScale by mutableStateOf(flowScale.takeIf { it in WFG_QUALITIES } ?: WFG_DEFAULT_QUALITY)
+    var flowScale by mutableStateOf(flowScale.takeIf { it in LSFG_QUALITIES } ?: LSFG_DEFAULT_QUALITY)
     var targetFps by mutableStateOf(
-        (if (targetMode) initialTargetRate else savedTargetFps).coerceIn(0, WFG_TARGET_MAX)
+        (if (targetMode) initialTargetRate else savedTargetFps).coerceIn(0, LSFG_TARGET_MAX)
     )
 
     // Keep the stored and native values: 0 selects a multiplier, -1 follows the display.
@@ -90,7 +90,7 @@ interface GraphicsPanelCallbacks {
     fun onReshadeEffectChanged(index: Int)
     fun onReshadeStrengthChanged(percent: Int)
     fun onGpuTurboChanged(enabled: Boolean)
-    fun onWfgChanged(qualitySelected: Boolean)
+    fun onLsfgChanged(qualitySelected: Boolean)
 }
 
 object GraphicsSidebarPanelHost {
@@ -259,7 +259,7 @@ private fun GraphicsSidebarPanel(
         }
 
         SidebarGap()
-        WfgCard(state.wfg, callbacks::onWfgChanged)
+        LsfgCard(state.lsfg, callbacks::onLsfgChanged)
 
         if (state.gpuTurboVisible) {
             SidebarGap()
@@ -281,13 +281,13 @@ private fun GraphicsSidebarPanel(
 }
 
 @Composable
-private fun WfgCard(state: WfgPanelState, onChanged: (qualitySelected: Boolean) -> Unit) {
+private fun LsfgCard(state: LsfgPanelState, onChanged: (qualitySelected: Boolean) -> Unit) {
     val focusManager = LocalFocusManager.current
-    val targetIndex = WFG_MULTIPLIER_LABELS.size
+    val targetIndex = LSFG_MULTIPLIER_LABELS.size
     var targetText by remember(state) { mutableStateOf(state.targetFps.toString()) }
 
     fun commitTarget(): Boolean {
-        val fps = targetText.toIntOrNull()?.coerceIn(0, WFG_TARGET_MAX) ?: state.targetFps
+        val fps = targetText.toIntOrNull()?.coerceIn(0, LSFG_TARGET_MAX) ?: state.targetFps
         targetText = fps.toString()
         if (fps == state.targetFps) return false
         state.targetFps = fps
@@ -303,7 +303,7 @@ private fun WfgCard(state: WfgPanelState, onChanged: (qualitySelected: Boolean) 
         SidebarSectionTitle(uiStr(R.string.ui_frame_generation))
         Spacer(Modifier.height(10.dp))
         SidebarInlineToggle(
-            label = uiStr(R.string.ui_wfg_frame_generator),
+            label = uiStr(R.string.ui_lsfg_frame_generator),
             checked = state.enabled,
             onCheckedChange = {
                 state.enabled = it
@@ -314,22 +314,23 @@ private fun WfgCard(state: WfgPanelState, onChanged: (qualitySelected: Boolean) 
         RevealSection(visible = state.enabled) {
             Spacer(Modifier.height(8.dp))
             SidebarDropdownField(
-                caption = uiStr(R.string.ui_wfg_motion_quality),
+                caption = uiStr(R.string.ui_lsfg_motion_quality),
                 options = listOf(
+                    uiStr(R.string.ui_lsfg_ultra_performance),
                     uiStr(R.string.performance),
-                    uiStr(R.string.ui_wfg_balanced),
-                    uiStr(R.string.ui_wfg_quality)
+                    uiStr(R.string.ui_lsfg_balanced),
+                    uiStr(R.string.ui_lsfg_quality)
                 ),
-                selectedIndex = WFG_QUALITIES.indexOf(state.flowScale),
+                selectedIndex = LSFG_QUALITIES.indexOf(state.flowScale),
                 onSelect = {
-                    state.flowScale = WFG_QUALITIES[it]
+                    state.flowScale = LSFG_QUALITIES[it]
                     pushSettings(qualitySelected = true)
                 }
             )
             Spacer(Modifier.height(12.dp))
             SidebarDropdownField(
-                caption = uiStr(R.string.ui_wfg_mode),
-                options = WFG_MULTIPLIER_LABELS + uiStr(R.string.ui_wfg_target),
+                caption = uiStr(R.string.ui_lsfg_mode),
+                options = LSFG_MULTIPLIER_LABELS + uiStr(R.string.ui_lsfg_target),
                 selectedIndex = if (state.targetMode) targetIndex else state.multiplier - 2,
                 onSelect = {
                     state.targetMode = it == targetIndex
@@ -340,7 +341,7 @@ private fun WfgCard(state: WfgPanelState, onChanged: (qualitySelected: Boolean) 
             )
             RevealSection(visible = state.targetMode) {
                 Spacer(Modifier.height(10.dp))
-                WfgTargetField(
+                LsfgTargetField(
                     text = targetText,
                     onTextChange = { targetText = it },
                     onCommit = { if (commitTarget()) onChanged(false) }
@@ -351,7 +352,7 @@ private fun WfgCard(state: WfgPanelState, onChanged: (qualitySelected: Boolean) 
 }
 
 @Composable
-private fun WfgTargetField(text: String, onTextChange: (String) -> Unit, onCommit: () -> Unit) {
+private fun LsfgTargetField(text: String, onTextChange: (String) -> Unit, onCommit: () -> Unit) {
     val focusManager = LocalFocusManager.current
     var focused by remember { mutableStateOf(false) }
 
@@ -363,9 +364,9 @@ private fun WfgTargetField(text: String, onTextChange: (String) -> Unit, onCommi
         value = text,
         onValueChange = { onTextChange(it.filter(Char::isDigit).take(4)) },
         singleLine = true,
-        label = { Text(uiStr(R.string.ui_wfg_target_fps)) },
+        label = { Text(uiStr(R.string.ui_lsfg_target_fps)) },
         suffix = { Text("FPS") },
-        supportingText = { Text(uiStr(R.string.ui_wfg_target_fps_hint)) },
+        supportingText = { Text(uiStr(R.string.ui_lsfg_target_fps_hint)) },
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
         keyboardActions = KeyboardActions(onDone = {
             onCommit()

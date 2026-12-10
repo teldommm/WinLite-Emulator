@@ -24,21 +24,22 @@ public final class NativeX11View extends XServerRendererView implements SurfaceH
     private float sharpness = .5f;
     private boolean paused, perfHint;
     private static final long VISUAL_READY = 1L;
-    private static final long WFG_ACTIVE = 4L;
-    private boolean wfgRequested;
-    private int wfgMultiplier = 2, wfgTargetRate, wfgFlowScale = 70;
-    private float wfgRefresh = 60f;
+    private static final long LSFG_ACTIVE = 4L;
+    private boolean lsfgRequested;
+    private String lsfgCachePath;
+    private int lsfgMultiplier = 2, lsfgTargetRate, lsfgFlowScale = 70;
+    private float lsfgRefresh = 60f;
     private long visualRevision;
-    private Runnable wfgRejected;
-    private final Runnable wfgCheck = new Runnable() {
+    private Runnable lsfgRejected;
+    private final Runnable lsfgCheck = new Runnable() {
         @Override public void run() {
             synchronized (NativeX11View.this) {
-                if (destroyed || paused || handle == 0 || !wfgRequested) return;
+                if (destroyed || paused || handle == 0 || !lsfgRequested) return;
                 long[] state = nativeVisualState(handle);
-                if (state[0] >= visualRevision && (state[1] & VISUAL_READY) != 0 && (state[1] & WFG_ACTIVE) == 0) {
-                    wfgRequested = false;
+                if (state[0] >= visualRevision && (state[1] & VISUAL_READY) != 0 && (state[1] & LSFG_ACTIVE) == 0) {
+                    lsfgRequested = false;
                     applyVisualOptions();
-                    if (wfgRejected != null) wfgRejected.run();
+                    if (lsfgRejected != null) lsfgRejected.run();
                     return;
                 }
                 postDelayed(this, 100L);
@@ -67,7 +68,7 @@ public final class NativeX11View extends XServerRendererView implements SurfaceH
     private WinlatorHUD modernHud;
     private int hudMode;
     private long hudWindow, hudSourceFrames, hudGeneratedFrames, hudTime;
-    private boolean hudWfg;
+    private boolean hudLsfg;
     private String hudRenderer = "", hudGpu = "";
     private final Runnable hudCheck = new Runnable() {
         @Override public void run() {
@@ -81,11 +82,11 @@ public final class NativeX11View extends XServerRendererView implements SurfaceH
                     if (window == 0 && hudTime == 0 && hudWindow != 0) return;
                     long sourceFrames = Long.parseLong(sample[1]);
                     long generatedFrames = Long.parseLong(sample[5]);
-                    boolean wfg = "1".equals(sample[4]);
+                    boolean lsfg = "1".equals(sample[4]);
                     long now = android.os.SystemClock.elapsedRealtime();
                     boolean windowChanged = window != hudWindow;
                     boolean newSourceBaseline = windowChanged || hudTime == 0 || sourceFrames < hudSourceFrames;
-                    boolean newGeneratedBaseline = wfg != hudWfg || generatedFrames < hudGeneratedFrames;
+                    boolean newGeneratedBaseline = lsfg != hudLsfg || generatedFrames < hudGeneratedFrames;
                     if (window != 0) {
                         if (windowChanged) {
                             resetHudFrameCounters();
@@ -110,7 +111,7 @@ public final class NativeX11View extends XServerRendererView implements SurfaceH
                         }
                         if (!newSourceBaseline && now > hudTime) {
                             long sourceDelta = sourceFrames - hudSourceFrames;
-                            // WFG can toggle or reset independently of the game's frame counter.
+                            // LSFG can toggle or reset independently of the game's frame counter.
                             long generatedDelta = newGeneratedBaseline ? 0 : generatedFrames - hudGeneratedFrames;
                             long interval = now - hudTime;
                             if (modernHud != null) modernHud.onNativeFrames(sourceDelta, generatedDelta, interval);
@@ -128,7 +129,7 @@ public final class NativeX11View extends XServerRendererView implements SurfaceH
                             classicHud.setVisibility(GONE);
                         }
                     }
-                    hudWfg = wfg;
+                    hudLsfg = lsfg;
                     hudWindow = window;
                     hudSourceFrames = sourceFrames;
                     hudGeneratedFrames = generatedFrames;
@@ -262,9 +263,9 @@ public final class NativeX11View extends XServerRendererView implements SurfaceH
         for (int hz : rates) supported[index++] = hz;
         nativeRefreshRates(handle, supported, Math.round(refresh));
         nativeOptions(handle, fullscreen, cursorVisible, fpsLimit, refresh);
-        if (wfgRefresh != refresh) {
-            wfgRefresh = refresh;
-            if (wfgRequested) applyVisualOptions();
+        if (lsfgRefresh != refresh) {
+            lsfgRefresh = refresh;
+            if (lsfgRequested) applyVisualOptions();
         }
     }
     @Override public synchronized void surfaceCreated(SurfaceHolder holder) { updateOptions(); }
@@ -281,7 +282,7 @@ public final class NativeX11View extends XServerRendererView implements SurfaceH
         paused = true;
         stopDisplayListener();
         removeCallbacks(hudCheck);
-        removeCallbacks(wfgCheck);
+        removeCallbacks(lsfgCheck);
         hudTime = 0;
         if (modernHud != null) modernHud.pauseNativeFrameSampling();
         if (handle != 0) nativeHudEnabled(handle, false);
@@ -292,7 +293,7 @@ public final class NativeX11View extends XServerRendererView implements SurfaceH
         startDisplayListener();
         updateOptions();
         if (wasPaused) startHudPolling();
-        if (wfgRequested) { removeCallbacks(wfgCheck); post(wfgCheck); }
+        if (lsfgRequested) { removeCallbacks(lsfgCheck); post(lsfgCheck); }
     }
     @Override public void onDestroy() { close(); }
     public synchronized void close() {
@@ -301,7 +302,7 @@ public final class NativeX11View extends XServerRendererView implements SurfaceH
         stopDisplayListener();
         removeCallbacks(startupCheck);
         removeCallbacks(hudCheck);
-        removeCallbacks(wfgCheck);
+        removeCallbacks(lsfgCheck);
         long old = handle; handle = 0;
         if (old != 0) nativeDestroy(old);
     }
@@ -393,7 +394,7 @@ public final class NativeX11View extends XServerRendererView implements SurfaceH
         hudTime = 0;
         hudRenderer = "";
         hudGpu = "";
-        hudWfg = false;
+        hudLsfg = false;
         resetHudFrameCounters();
         startHudPolling();
     }
@@ -412,20 +413,23 @@ public final class NativeX11View extends XServerRendererView implements SurfaceH
     private void applyVisualOptions() {
         if (handle == 0 || destroyed) return;
         visualRevision = nativeVisualOptions(handle, filterMode, postFXMode, stretchMode, sharpness, perfHint,
-                    wfgRequested, wfgMultiplier, wfgTargetRate, wfgFlowScale, wfgRefresh);
+                    lsfgRequested, lsfgCachePath, lsfgMultiplier, lsfgTargetRate, lsfgFlowScale, lsfgRefresh);
     }
-    public synchronized void setWfgSettings(boolean requested, int multiplier, int targetRate, int flowScale) {
-        if (wfgRequested == requested && wfgMultiplier == multiplier
-                && wfgTargetRate == targetRate && wfgFlowScale == flowScale) return;
-        wfgRequested = requested;
-        wfgMultiplier = multiplier;
-        wfgTargetRate = targetRate;
-        wfgFlowScale = flowScale;
+    public synchronized void setLsfgSettings(String cachePath, int multiplier, int targetRate, int flowScale) {
+        boolean requested = cachePath != null;
+        if (lsfgRequested == requested && java.util.Objects.equals(lsfgCachePath, cachePath)
+                && lsfgMultiplier == multiplier
+                && lsfgTargetRate == targetRate && lsfgFlowScale == flowScale) return;
+        lsfgRequested = requested;
+        lsfgCachePath = cachePath;
+        lsfgMultiplier = multiplier;
+        lsfgTargetRate = targetRate;
+        lsfgFlowScale = flowScale;
         applyVisualOptions();
-        removeCallbacks(wfgCheck);
-        if (requested && !paused) post(wfgCheck);
+        removeCallbacks(lsfgCheck);
+        if (requested && !paused) post(lsfgCheck);
     }
-    public synchronized void setOnWfgRejected(Runnable callback) { wfgRejected = callback; }
+    public synchronized void setOnLsfgRejected(Runnable callback) { lsfgRejected = callback; }
     public synchronized void setFilterMode(int mode) {
         filterMode = mode >= 0 && mode <= 6 ? mode : 2;
         applyVisualOptions();
@@ -452,7 +456,8 @@ public final class NativeX11View extends XServerRendererView implements SurfaceH
         applyVisualOptions();
     }
     private static native long nativeVisualOptions(long handle, int filter, int postFX, int stretch,
-            float sharpness, boolean perfHint, boolean wfg, int multiplier, int targetRate, int flowScale, float refreshRate);
+            float sharpness, boolean perfHint, boolean lsfg, String cachePath,
+            int multiplier, int targetRate, int flowScale, float refreshRate);
     private static native long[] nativeVisualState(long handle);
     private static native int nativeFindWindow(long handle, String process);
     private static native byte[] nativeWindowIcon(long handle, int id);

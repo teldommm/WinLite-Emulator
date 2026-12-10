@@ -46,7 +46,7 @@ data class GraphicsPanelState(
     val aifg: AifgPanelState
 )
 
-private val AIFG_MULTIPLIERS = 2..6
+private val AIFG_MULTIPLIERS = 2..4
 private val AIFG_MULTIPLIER_LABELS = AIFG_MULTIPLIERS.map { "${it}×" }
 private const val AIFG_TARGET_MAX = 240
 private val AIFG_MOTION_RESOLUTION = 20..100

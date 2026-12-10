@@ -8,7 +8,7 @@ WinLite is ludashi fork, runs Windows games and apps on ARM64 Android devices us
 
 ## Features
 
-- **Vulkan graphics and frame generation.** The ludashi++ server feeds frames directly to the Vulkan renderer. Built-in WFG offers 2× and target-FPS modes. Choose from FSR, SGSR, SGSR HQ and Lanczos 2 for upscaling, and set an FPS limit from the in-game sidebar.
+- **Vulkan graphics and frame generation.** The ludashi++ server feeds frames directly to the Vulkan renderer. Built-in AIFG offers 2×–4× interpolation, a target-FPS mode, and adjustable motion resolution. Choose from FSR, SGSR, SGSR HQ and Lanczos 2 for upscaling, and set an FPS limit from the in-game sidebar.
 - **In-game controls and monitoring.** Adjust rendering, display and input from the Compose sidebar, and check FPS, CPU and GPU load, memory usage and temperature in the HUD.
 - **Touch and gamepad support.** The Dynamic Stick appears under your finger, with adjustable zone size and follow speed. WinLite also supports gamepad modes, haptics and relative mouse input.
 - **Built-in Steam client.** Sign in with Steam Guard, sync your library, download games and access Steam Cloud, achievements and friends.
@@ -43,8 +43,8 @@ chmod +x gradlew
 
 - **Project base:** [Winlator-Ludashi](https://github.com/StevenMXZ/Winlator-Ludashi) by StevenMXZ, built on [Winlator Bionic](https://github.com/Pipetto-crypto/winlator) and [Winlator](https://github.com/brunodev85/winlator). Thanks also to the [coffincolors fork](https://github.com/coffincolors/winlator).
 - **Steam integration:** Winlator-Ludashi, [WinNative](https://github.com/WinNative-Emu/WinNative) and Goldberg Steam Emulator.
-- **Rendering and audio:** WFG by [qwertypower](https://github.com/qwertypower), based on OpenCV's DIS and Farneback optical flow. See [WFG's license and attribution](app/src/main/cpp/wfg/LICENSE). SGSR by Qualcomm, [DirectAudio](https://github.com/The412Banner/directaudio) by The412Banner, and the Force SSBS approach by Sonicadvance1 and Wine MR 12262.
+- **Rendering and audio:** SGSR by Qualcomm, [DirectAudio](https://github.com/The412Banner/directaudio) by The412Banner, and the Force SSBS approach by Sonicadvance1 and Wine MR 12262.
 - **Runtime and graphics components:** [Wine](https://www.winehq.org/) · [Box86/Box64](https://github.com/ptitSeb) · [FEX-Emu](https://github.com/FEX-Emu/FEX) · [Mesa](https://www.mesa3d.org) · [DXVK](https://github.com/doitsujin/dxvk) · [VKD3D](https://gitlab.winehq.org/wine/vkd3d) · [D8VK](https://github.com/AlpyneDreams/d8vk) · [CNC DDraw](https://github.com/FunkyFr3sh/cnc-ddraw).
 
 ## License
-See [LICENSE](LICENSE). The WFG code in `app/src/main/cpp/wfg/` carries its own MIT license (`app/src/main/cpp/wfg/LICENSE`).
+See [LICENSE](LICENSE).

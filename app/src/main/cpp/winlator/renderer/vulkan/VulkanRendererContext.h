@@ -1,5 +1,6 @@
 #pragma once
 #include "../perf_hint.h"
+#include "aifg/Limits.h"
 #include <vulkan/vulkan.h>
 #include <array>
 #include <list>
@@ -130,7 +131,7 @@ struct VkTable {
 #include <shared_mutex>
 
 static constexpr uint32_t MAX_FRAMES_IN_FLIGHT = 2;
-static constexpr uint32_t MAX_FRAMEGEN_GENERATIONS = 5;
+static constexpr uint32_t MAX_FRAMEGEN_GENERATIONS = aifg::MaxGeneratedFrames;
 static constexpr uint32_t MAX_FRAMEGEN_TARGETS =
     MAX_FRAMES_IN_FLIGHT + MAX_FRAMEGEN_GENERATIONS;
 

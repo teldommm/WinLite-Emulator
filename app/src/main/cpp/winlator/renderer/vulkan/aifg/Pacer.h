@@ -3,14 +3,14 @@
 
 #pragma once
 
+#include "Limits.h"
+
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
 
 namespace aifg {
-
-constexpr size_t MaxMultiplier = 6;
 
 struct PacerConfig {
     uint32_t multiplier{2};

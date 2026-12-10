@@ -122,9 +122,9 @@ u64 NativeScreen::SetVisualOptions(NativeVisualOptions options) {
     options.postFX = std::clamp(options.postFX, 0, 20);
     options.stretch = std::clamp(options.stretch, 0, 2);
     options.sharpness = std::isfinite(options.sharpness) ? std::clamp(options.sharpness, 0.f, 1.f) : .5f;
-    options.multiplier = std::clamp(options.multiplier, 2, 4);
+    options.multiplier = std::clamp(options.multiplier, 2, 6);
     options.targetRate = std::clamp(options.targetRate, -1, 1000);
-    options.flowScale = std::clamp(options.flowScale, 25, 100);
+    options.flowScale = std::clamp(options.flowScale, 20, 100);
     options.refresh = std::isfinite(options.refresh) ? std::clamp(options.refresh, 24.f, 240.f) : 60.f;
     std::lock_guard lock(state);
     if (options == visualOptions) return visualRevision;

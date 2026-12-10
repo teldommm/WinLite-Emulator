@@ -91,7 +91,7 @@ import com.winlator.cmod.math.XForm;
 import com.winlator.cmod.midi.MidiHandler;
 import com.winlator.cmod.midi.MidiManager;
 import com.winlator.cmod.ui.GraphicsPanelCallbacks;
-import com.winlator.cmod.ui.WfgPanelState;
+import com.winlator.cmod.ui.AifgPanelState;
 import com.winlator.cmod.ui.GraphicsPanelState;
 import com.winlator.cmod.ui.GraphicsSidebarPanelHost;
 import com.winlator.cmod.ui.GraphicsSidebarPanelKt;
@@ -202,7 +202,7 @@ public class XServerDisplayActivity extends AppCompatActivity {
     private boolean graphicsUpscalerEnabled;
     private int graphicsUpscalerModeIndex;
     private int graphicsPostFxModeIndex;
-    private WfgPanelState wfgSettings;
+    private AifgPanelState aifgSettings;
     private int graphicsSharpnessPercent = 50;
     private int graphicsReshadeStrength = 65;
     // Id of the bundled assets/graphics_driver/wrapper_wl.tzst; bump it with every new wrapper build.
@@ -1454,22 +1454,22 @@ public class XServerDisplayActivity extends AppCompatActivity {
                 : (container != null ? container.getRendererFilterMode() : 0));
         vkRenderer.setPerfHintEnabled(shortcut != null ? shortcut.isPerfHintEnabled()
                 : (container != null && container.isPerfHintEnabled()));
-        String targetRate = readWfgTargetRate();
-        String flowScale = readWfgFlowScale();
-        String customTargetFps = readGraphicsExtra("wfgCustomTargetFps");
-        final WfgPanelState wfg = new WfgPanelState(
-                "1".equals(readGraphicsExtra("wfgEnabled")),
+        String targetRate = readAifgTargetRate();
+        String flowScale = readAifgFlowScale();
+        String customTargetFps = readAifgExtra("CustomTargetFps");
+        final AifgPanelState aifg = new AifgPanelState(
+                "1".equals(readAifgExtra("Enabled")),
                 "-1".equals(targetRate) ? -1 : parsePositiveOrZero(targetRate),
-                parsePositiveOrZero(readGraphicsExtra("wfgMultiplier")),
+                parsePositiveOrZero(readAifgExtra("Multiplier")),
                 parsePositiveOrZero(flowScale),
-                customTargetFps.isEmpty() ? WfgPanelState.DEFAULT_TARGET_FPS : parsePositiveOrZero(customTargetFps));
-        wfgSettings = wfg;
-        vkRenderer.setOnWfgRejected(() -> {
-            wfg.setEnabled(false);
-            saveWfgSettings(wfg, false);
-            Toast.makeText(this, R.string.ui_wfg_unavailable, Toast.LENGTH_SHORT).show();
+                customTargetFps.isEmpty() ? AifgPanelState.DEFAULT_TARGET_FPS : parsePositiveOrZero(customTargetFps));
+        aifgSettings = aifg;
+        vkRenderer.setOnAifgRejected(() -> {
+            aifg.setEnabled(false);
+            saveAifgSettings(aifg, false);
+            Toast.makeText(this, R.string.ui_aifg_unavailable, Toast.LENGTH_SHORT).show();
         });
-        vkRenderer.setWfgSettings(wfg.getEnabled(), wfg.getMultiplier(), wfg.getTargetRate(), wfg.getFlowScale());
+        vkRenderer.setAifgSettings(aifg.getEnabled(), aifg.getMultiplier(), aifg.getTargetRate(), aifg.getFlowScale());
 
         return vkRenderer;
     }
@@ -2053,7 +2053,7 @@ public class XServerDisplayActivity extends AppCompatActivity {
             if (initPFX > 0) vkRenderer.setPostFXMode(initPFX);
         }
 
-        WfgPanelState wfg = wfgSettings;
+        AifgPanelState aifg = aifgSettings;
         GraphicsPanelState state = new GraphicsPanelState(
                 initialFpsLimit,
                 upscalerOn,
@@ -2064,7 +2064,7 @@ public class XServerDisplayActivity extends AppCompatActivity {
                 graphicsReshadeStrength,
                 gpuTurboMenuVisible,
                 gpuTurboWanted,
-                wfg
+                aifg
         );
 
         GraphicsPanelCallbacks callbacks = new GraphicsPanelCallbacks() {
@@ -2143,10 +2143,10 @@ public class XServerDisplayActivity extends AppCompatActivity {
             }
 
             @Override
-            public void onWfgChanged(boolean qualitySelected) {
+            public void onAifgChanged(boolean motionResolutionChanged) {
                 if (vkRenderer != null)
-                    vkRenderer.setWfgSettings(wfg.getEnabled(), wfg.getMultiplier(), wfg.getTargetRate(), wfg.getFlowScale());
-                saveWfgSettings(wfg, qualitySelected);
+                    vkRenderer.setAifgSettings(aifg.getEnabled(), aifg.getMultiplier(), aifg.getTargetRate(), aifg.getFlowScale());
+                saveAifgSettings(aifg, motionResolutionChanged);
             }
 
             @Override
@@ -2161,53 +2161,71 @@ public class XServerDisplayActivity extends AppCompatActivity {
         GraphicsSidebarPanelHost.attach(ingameSidebar, R.id.LLSubGraphics, state, callbacks);
     }
 
-    private String readWfgTargetRate() {
-        if (shortcut != null && shortcut.getExtra("wfgTargetRate", "").isEmpty()) {
-            String mode = shortcut.getExtra("wfgTargetMode", "");
-            if (!mode.isEmpty()) return legacyWfgTargetRate(mode, shortcut.getExtra("wfgTargetFps", ""));
+    private String readAifgExtra(String suffix) {
+        if (shortcut != null) {
+            String value = shortcut.getExtra("aifg" + suffix, "");
+            if (value.isEmpty()) value = shortcut.getExtra("wfg" + suffix, "");
+            if (!value.isEmpty()) return value;
         }
-        String rate = readGraphicsExtra("wfgTargetRate");
+        if (container == null) return "";
+        String value = container.getExtra("aifg" + suffix, "");
+        return value.isEmpty() ? container.getExtra("wfg" + suffix, "") : value;
+    }
+
+    private String readAifgTargetRate() {
+        if (shortcut != null) {
+            String rate = shortcut.getExtra("aifgTargetRate", "");
+            if (rate.isEmpty()) rate = shortcut.getExtra("wfgTargetRate", "");
+            if (!rate.isEmpty()) return rate;
+            String mode = shortcut.getExtra("wfgTargetMode", "");
+            if (!mode.isEmpty()) return legacyFrameGenerationTargetRate(mode, shortcut.getExtra("wfgTargetFps", ""));
+        }
+        String rate = readAifgExtra("TargetRate");
         return rate.isEmpty()
-                ? legacyWfgTargetRate(readGraphicsExtra("wfgTargetMode"), readGraphicsExtra("wfgTargetFps"))
+                ? legacyFrameGenerationTargetRate(readGraphicsExtra("wfgTargetMode"), readGraphicsExtra("wfgTargetFps"))
                 : rate;
     }
 
-    private String legacyWfgTargetRate(String mode, String fps) {
+    private String legacyFrameGenerationTargetRate(String mode, String fps) {
         if (!"1".equals(mode)) return "0";
         if ("0".equals(fps.trim())) return "-1";
         int target = parsePositiveOrZero(fps);
-        return String.valueOf(target > 0 ? target : WfgPanelState.DEFAULT_TARGET_FPS);
+        return String.valueOf(target > 0 ? target : AifgPanelState.DEFAULT_TARGET_FPS);
     }
 
-    private String readWfgFlowScale() {
-        if (shortcut != null && shortcut.getExtra("wfgFlowScale", "").isEmpty()) {
+    private String readAifgFlowScale() {
+        if (shortcut != null) {
+            String scale = shortcut.getExtra("aifgFlowScale", "");
+            if (scale.isEmpty()) scale = shortcut.getExtra("wfgFlowScale", "");
+            if (!scale.isEmpty()) return scale;
             String quality = shortcut.getExtra("wfgQuality", "");
             if (!quality.isEmpty()) return "0".equals(quality) ? "50" : "70";
         }
-        String flowScale = readGraphicsExtra("wfgFlowScale");
-        if (!flowScale.isEmpty()) return flowScale;
-        return "0".equals(readGraphicsExtra("wfgQuality")) ? "50" : "70";
+        String scale = readAifgExtra("FlowScale");
+        if (!scale.isEmpty()) return scale;
+        String quality = readGraphicsExtra("wfgQuality");
+        return quality.isEmpty() ? "" : "0".equals(quality) ? "50" : "70";
     }
 
-    private void saveWfgSettings(WfgPanelState wfg, boolean qualitySelected) {
-        String enabled = wfg.getEnabled() ? "1" : "0";
-        String multiplier = String.valueOf(wfg.getMultiplier());
-        String target = String.valueOf(wfg.getTargetRate());
-        String customTarget = String.valueOf(wfg.getTargetFps());
-        // Store a quality preset only when the user chooses one.
+    private void saveAifgSettings(AifgPanelState aifg, boolean motionResolutionChanged) {
+        String enabled = aifg.getEnabled() ? "1" : "0";
+        String multiplier = String.valueOf(aifg.getMultiplier());
+        String target = String.valueOf(aifg.getTargetRate());
+        String customTarget = String.valueOf(aifg.getTargetFps());
+        // Keep inherited motion resolution until the user changes it.
         if (shortcut != null) {
-            shortcut.putExtra("wfgEnabled", enabled);
-            shortcut.putExtra("wfgMultiplier", multiplier);
-            shortcut.putExtra("wfgTargetRate", target);
-            shortcut.putExtra("wfgCustomTargetFps", customTarget);
-            if (qualitySelected) shortcut.putExtra("wfgFlowScale", String.valueOf(wfg.getFlowScale()));
+            shortcut.putExtra("aifgEnabled", enabled);
+            shortcut.putExtra("aifgMultiplier", multiplier);
+            shortcut.putExtra("aifgTargetRate", target);
+            shortcut.putExtra("aifgCustomTargetFps", customTarget);
+            if (motionResolutionChanged) shortcut.putExtra("aifgFlowScale", String.valueOf(aifg.getFlowScale()));
             shortcut.saveData();
         } else if (container != null) {
-            container.putExtra("wfgEnabled", enabled);
-            container.putExtra("wfgMultiplier", multiplier);
-            container.putExtra("wfgTargetRate", target);
-            container.putExtra("wfgCustomTargetFps", customTarget);
-            if (qualitySelected) container.putExtra("wfgFlowScale", String.valueOf(wfg.getFlowScale()));
+            container.putExtra("aifgEnabled", enabled);
+            container.putExtra("aifgMultiplier", multiplier);
+            container.putExtra("aifgTargetRate", target);
+            container.putExtra("aifgCustomTargetFps", customTarget);
+            if (motionResolutionChanged) container.putExtra("aifgFlowScale", String.valueOf(aifg.getFlowScale()));
             container.saveData();
         }
     }

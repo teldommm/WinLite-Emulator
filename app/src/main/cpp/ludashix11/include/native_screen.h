@@ -69,7 +69,7 @@ struct NativeVisualOptions {
     int filter{}, postFX{}, stretch{};
     float sharpness{.5f};
     bool frameGen{};
-    int multiplier{2}, targetRate{-1}, flowScale{70};
+    int multiplier{2}, targetRate{-1}, flowScale{60};
     float refresh{60.f};
     bool operator==(const NativeVisualOptions&) const = default;
 };

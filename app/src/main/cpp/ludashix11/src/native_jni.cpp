@@ -260,13 +260,13 @@ extern "C" JNIEXPORT jstring JNICALL JNI_NAME(nativeError)(JNIEnv* env, jclass, 
     return env->NewStringUTF(message.c_str());
 }
 extern "C" JNIEXPORT jlong JNICALL JNI_NAME(nativeVisualOptions)(JNIEnv*, jclass, jlong handle,
-        jint filter, jint postFX, jint stretch, jfloat sharpness, jboolean perfHint, jboolean wfg,
+        jint filter, jint postFX, jint stretch, jfloat sharpness, jboolean perfHint, jboolean aifg,
         jint multiplier, jint targetRate, jint flowScale, jfloat refresh) {
     auto server = session(handle); if (!server) return 0;
     ludashi::x11::NativeVisualOptions options;
     options.perfHint = perfHint == JNI_TRUE;
     options.filter = filter; options.postFX = postFX; options.stretch = stretch; options.sharpness = sharpness;
-    options.frameGen = wfg == JNI_TRUE; options.multiplier = multiplier; options.targetRate = targetRate;
+    options.frameGen = aifg == JNI_TRUE; options.multiplier = multiplier; options.targetRate = targetRate;
     options.flowScale = flowScale; options.refresh = refresh;
     return server->GetScreen().SetVisualOptions(std::move(options));
 }
@@ -370,11 +370,11 @@ extern "C" JNIEXPORT jobjectArray JNICALL JNI_NAME(nativeHudSnapshot)(JNIEnv* en
         for (auto* w = window; w; w = w->GetParent()) if (!w->IsMapped()) { window = nullptr; break; }
         values[0] = std::to_string(window ? window->id : 0);
         const auto visual = screen.VisualState();
-        const bool wfgActive = (visual[1] & 4) != 0;
+        const bool aifgActive = (visual[1] & 4) != 0;
         // Swapchain presents also include cursor and UI redraws of the same game frame.
         values[1] = std::to_string(screen.HudFrames());
-        values[4] = wfgActive ? "1" : "0";
-        values[5] = std::to_string(wfgActive ? visual[2] : 0);
+        values[4] = aifgActive ? "1" : "0";
+        values[5] = std::to_string(aifgActive ? visual[2] : 0);
         const char* names[] = {"_MESA_DRV_ENGINE_NAME", "_MESA_DRV_GPU_NAME"};
         for (int i = 0; window && i < 2; ++i) {
             auto atom = server->Atoms().Find(names[i]);

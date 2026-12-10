@@ -3,7 +3,7 @@ name: Android CI Bionic
 on:
   push:
     branches:
-      - ludashi
+      - aifg
       - main
   workflow_dispatch:
     inputs:

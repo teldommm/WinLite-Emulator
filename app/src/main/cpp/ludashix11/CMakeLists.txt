@@ -24,4 +24,4 @@ target_compile_options(ludashix11 PRIVATE
     "$<$<COMPILE_LANGUAGE:CXX>:-include;${CMAKE_CURRENT_SOURCE_DIR}/include/common.h>"
     -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -fvisibility=hidden
 )
-target_link_libraries(ludashix11 PRIVATE android log vulkan adrenotools dl atomic wfg)
+target_link_libraries(ludashix11 PRIVATE android log vulkan adrenotools dl atomic winlite_aifg)

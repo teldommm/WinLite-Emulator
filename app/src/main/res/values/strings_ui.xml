@@ -554,15 +554,13 @@
     <string name="ui_strength">Strength</string>
     <string name="ui_fps_limit">FPS Limit</string>
     <string name="ui_frame_generation">Frame Generation</string>
-    <string name="ui_wfg_frame_generator">WFG Engine</string>
-    <string name="ui_wfg_motion_quality">Motion Quality</string>
-    <string name="ui_wfg_mode">Frame Generation Mode</string>
-    <string name="ui_wfg_target">Target</string>
-    <string name="ui_wfg_target_fps">Target FPS</string>
-    <string name="ui_wfg_target_fps_hint">0 = Automatic (display)</string>
-    <string name="ui_wfg_balanced">Balanced</string>
-    <string name="ui_wfg_quality">Quality</string>
-    <string name="ui_wfg_unavailable">WFG could not start on this Vulkan device or surface.</string>
+    <string name="ui_aifg_frame_generator">AIFG</string>
+    <string name="ui_aifg_motion_resolution">Motion Resolution</string>
+    <string name="ui_aifg_mode">Frame Generation Mode</string>
+    <string name="ui_aifg_target">Target FPS</string>
+    <string name="ui_aifg_target_fps">Target FPS</string>
+    <string name="ui_aifg_target_fps_hint">0 = Automatic (display)</string>
+    <string name="ui_aifg_unavailable">AIFG could not start on this Vulkan device or surface.</string>
     <string name="ui_max_fps">Max FPS</string>
     <string name="ui_enable_hud">Enable HUD</string>
     <string name="ui_style">Style</string>

@@ -98,7 +98,7 @@ void VulkanRendererContext::recordCmdBuf(VkCommandBuffer cb, uint32_t imgIdx,
     float ox, float oy, float sx, float sy, float cw, float ch,
     short ptrX, short ptrY, short curHotX, short curHotY,
     short curW, short curH, bool curVis,
-    VkRect2D scissorRect, uint32_t generatedCount, bool useFrameGeneration)
+    VkRect2D scissorRect, uint32_t& generatedCount, bool useFrameGeneration)
 {
     VkCommandBufferBeginInfo bi{};
     bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
@@ -433,26 +433,14 @@ void VulkanRendererContext::recordCmdBuf(VkCommandBuffer cb, uint32_t imgIdx,
 
     if (useFrameGeneration) {
         FrameGenTarget& realTarget = frameGenTargets[currentFrame];
-        processFrameGeneration(cb, realTarget.image, generatedCount);
-        if (frameGenSwapchainStorage && generatedCount > 0) {
-            generateFrameGeneration(cb, 0, 0, swapchainImages[imgIdx], swapchainViews[imgIdx]);
-            transitionGeneratedSwapchainImage(cb, swapchainImages[imgIdx]);
-        } else {
-            for (uint32_t generation = 0; generation < generatedCount; generation++) {
-                const uint32_t targetIndex = MAX_FRAMES_IN_FLIGHT + generation;
-                FrameGenTarget& generatedTarget = frameGenTargets[targetIndex];
-                generateFrameGeneration(cb, generation, targetIndex,
-                                        generatedTarget.image, generatedTarget.view);
-            }
-            const FrameGenTarget& firstOutput = generatedCount > 0
-                ? frameGenTargets[MAX_FRAMES_IN_FLIGHT]
-                : realTarget;
-            if (generatedCount > 0)
-                transition(cb, firstOutput.image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
-                    VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT,
-                    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
-            copyFrameGenTarget(cb, firstOutput, swapchainImages[imgIdx]);
-        }
+        if (!processFrameGeneration(cb, realTarget.image, generatedCount)) generatedCount = 0;
+        const FrameGenTarget& firstOutput = generatedCount > 0
+            ? frameGenTargets[MAX_FRAMES_IN_FLIGHT] : realTarget;
+        if (generatedCount > 0)
+            transition(cb, firstOutput.image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
+                VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT,
+                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+        copyFrameGenTarget(cb, firstOutput, swapchainImages[imgIdx]);
     }
 
 #ifdef LUDASHI_NATIVE_X11

@@ -120,11 +120,10 @@ include_directories(
         ${VULKAN_RENDERER_DIR}
 )
 
-add_subdirectory(wfg)
+add_subdirectory(${VULKAN_RENDERER_DIR}/aifg)
 set(LUDASHI_VULKAN_SOURCES
         winlator/renderer/vulkan/VulkanRendererContext.cpp
         winlator/renderer/vulkan/VulkanRendererFilters.cpp
-        winlator/renderer/vulkan/VulkanRendererWfg.cpp
         winlator/renderer/perf_hint.cpp
 )
 list(TRANSFORM LUDASHI_VULKAN_SOURCES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")

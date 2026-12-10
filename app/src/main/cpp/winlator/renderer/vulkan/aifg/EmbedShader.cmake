@@ -1,0 +1,8 @@
+file(READ "${INPUT_FILE}" shader HEX)
+string(LENGTH "${shader}" length)
+math(EXPR remainder "${length} % 8")
+if(length LESS 40 OR remainder OR NOT shader MATCHES "^03022307")
+    message(FATAL_ERROR "Invalid SPIR-V module ${INPUT_FILE}")
+endif()
+string(REGEX REPLACE "(..)(..)(..)(..)" "0x\\4\\3\\2\\1,\n" words "${shader}")
+file(WRITE "${OUTPUT_FILE}" "constexpr uint32_t ${SHADER_NAME}[] = {\n${words}};\n")

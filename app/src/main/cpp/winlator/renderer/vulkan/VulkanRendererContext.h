@@ -130,11 +130,11 @@ struct VkTable {
 #include <shared_mutex>
 
 static constexpr uint32_t MAX_FRAMES_IN_FLIGHT = 2;
-static constexpr uint32_t MAX_FRAMEGEN_GENERATIONS = 3;
+static constexpr uint32_t MAX_FRAMEGEN_GENERATIONS = 5;
 static constexpr uint32_t MAX_FRAMEGEN_TARGETS =
     MAX_FRAMES_IN_FLIGHT + MAX_FRAMEGEN_GENERATIONS;
 
-struct VkrWfg;
+namespace aifg { class RendererFrameGeneration; }
 
 struct WindowPushConstants      { float ndcX0, ndcY0, ndcX1, ndcY1; int useTexAlpha;
                                   float _pad[7];
@@ -249,11 +249,9 @@ public:
                                   int flowScalePercent, float refreshRate);
     // Engine is selected before enabling and stays fixed for this session.
     bool frameGenerationDeviceSupported() const {
-        return wfgDeviceSupported;
+        return frameGenDeviceSupported;
     }
-    void processFrameGeneration(VkCommandBuffer cb, VkImage source, uint32_t generatedCount);
-    void generateFrameGeneration(VkCommandBuffer cb, uint32_t generation, uint32_t targetIndex,
-                                  VkImage image, VkImageView view);
+    bool processFrameGeneration(VkCommandBuffer cb, VkImage source, uint32_t generatedCount);
     void setFrameGenerationSourceCount(uint64_t count);
     bool isFrameGenerationSupported() const;
     bool isFrameGenerationEnabled() const;
@@ -298,6 +296,7 @@ private:
         VkDeviceMemory memory = VK_NULL_HANDLE;
         VkImageView view = VK_NULL_HANDLE;
         VkFramebuffer framebuffer = VK_NULL_HANDLE;
+        VkImageView storageView = VK_NULL_HANDLE;
         uint32_t width = 0;
         uint32_t height = 0;
     };
@@ -411,19 +410,18 @@ public:
     uint32_t                 currentFrame = 0;
 
     std::vector<FrameGenTarget> frameGenTargets;
-    VkrWfg* wfg = nullptr;
-    bool wfgDeviceSupported = false;
-    bool wfgDispatchReady = false;
+    aifg::RendererFrameGeneration* frameGenerator = nullptr;
+    uint32_t instanceApiVersion = VK_API_VERSION_1_0;
+    bool frameGenDeviceSupported = false;
+    bool frameGenWidePool = false;
     bool frameGenCompositeFormatSupported = false;
     bool graphicsQueueSupportsCompute = false;
     bool frameGenSurfaceSupported = false;
-    bool frameGenSwapchainStorage = false;
-    bool frameGenSwapchainStorageRejected = false;
     bool frameGenPrepared = false;
     bool frameGenRequested = false;
     uint32_t frameGenMultiplier = 2;
     uint32_t frameGenTargetRate = 0;
-    float frameGenFlowScale = 0.70f;
+    float frameGenFlowScale = 0.60f;
     float frameGenRefreshRate = 0.0f;
     std::atomic<uint64_t> frameGenSourceFrames{0};
     std::atomic<uint64_t> frameGenGeneratedFrames{0};
@@ -506,7 +504,6 @@ public:
                             VkImage dst);
     void recordFrameGenOutputCmd(VkCommandBuffer cb, uint32_t output,
                                  uint32_t generatedCount, uint32_t swapchainIndex);
-    void transitionGeneratedSwapchainImage(VkCommandBuffer cb, VkImage image);
 
     bool  createWinTexResources(WinTex& wt, int w, int h);
     bool  importAHBToWinTex(WinTex& wt, AHardwareBuffer* ahb);
@@ -525,7 +522,7 @@ public:
         float ox, float oy, float sx, float sy, float cw, float ch,
         short ptrX, short ptrY, short curHotX, short curHotY,
         short curW, short curH, bool curVis,
-        VkRect2D scissorRect, uint32_t generatedCount, bool useFrameGeneration);
+        VkRect2D scissorRect, uint32_t& generatedCount, bool useFrameGeneration);
     void renderFrame();
 
     uint32_t        findMemType(uint32_t filter, VkMemoryPropertyFlags props);

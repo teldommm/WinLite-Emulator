@@ -288,6 +288,24 @@ NativeEntry* NativeScreen::Scene::FindEntry(u32 window) {
     if (position == entriesByWindow.end() || position->first != window) return nullptr;
     return &entries[position->second];
 }
+void NativeScreen::Scene::SelectFrameGenSource(int width, int height) {
+    // Prefer the dominant on-screen Present layer. Later entries are drawn on top.
+    frameGenSourceWindow = 0;
+    u64 largestArea = 0;
+    for (const auto& entry : entries) {
+        if (!entry.ticket) continue;
+        const int right = std::min(width, entry.x + entry.drawable->GetWidth());
+        const int bottom = std::min(height, entry.y + entry.drawable->GetHeight());
+        const int visibleWidth = std::max(0, right - std::max(0, entry.x));
+        const int visibleHeight = std::max(0, bottom - std::max(0, entry.y));
+        const u64 area = static_cast<u64>(visibleWidth) * visibleHeight;
+        if (area != 0 && area >= largestArea) {
+            largestArea = area;
+            frameGenSourceWindow = entry.window;
+        }
+    }
+}
+
 void NativeScreen::PostInvalidate(sp<PresentTicket> present) {
     const bool trace = DiagnosticsEnabled();
     if (trace) metricSceneBuilds.fetch_add(1, std::memory_order_relaxed);
@@ -307,10 +325,16 @@ void NativeScreen::PostInvalidate(sp<PresentTicket> present) {
         }
     }
     frame.Reindex();
+    frame.SelectFrameGenSource(info.width, info.height);
     frame.cursor = cursor;
     frame.cursorPixels = cursor ? cursor->Pixels() : nullptr;
     frame.cursorX = cursorX; frame.cursorY = cursorY;
     std::lock_guard lock(state);
+    frame.frameGenSourceFrames = latest.frameGenSourceFrames;
+    if (present && present->window == frame.frameGenSourceWindow &&
+        frameGenRequested.load(std::memory_order_relaxed)) {
+        ++frame.frameGenSourceFrames;
+    }
     // Entries retain their Present tickets independently. This separate list
     // measures queue time and coalescing; it never controls protocol release.
     if (trace) {
@@ -321,8 +345,6 @@ void NativeScreen::PostInvalidate(sp<PresentTicket> present) {
         }
         if (present) frame.requests.push_back(std::move(present));
     }
-    if (frameGenRequested.load(std::memory_order_relaxed))
-        frame.frameGenSourceFrames = frameGenSources.load(std::memory_order_relaxed);
     latest = std::move(frame);
     sceneCurrent = true;
     // A pending scene is replaced in place; it needs no additional wake.
@@ -364,8 +386,8 @@ bool NativeScreen::PatchPresent(const sp<PresentTicket>& ticket, const sp<Presen
     } else if (!latest.requests.empty()) {
         latest.requests.clear();
     }
-    if (frameGenRequested.load(std::memory_order_relaxed))
-        latest.frameGenSourceFrames = frameGenSources.load(std::memory_order_relaxed);
+    if (ticket->window == latest.frameGenSourceWindow && frameGenRequested.load(std::memory_order_relaxed))
+        ++latest.frameGenSourceFrames;
     // Do not wake a slot-blocked worker for every producer Present. It will
     // consume the newest snapshot after retirement notifies cv, or after Draw.
     if (!std::exchange(dirty, true)) cv.notify_one();
@@ -448,8 +470,6 @@ void NativeScreen::HudFrame(u32 id) {
 }
 void NativeScreen::Present(sp<PresentTicket> ticket) {
     if (!FenceTriggered(ticket->waitFence)) { waiting.push_back(std::move(ticket)); return; }
-    if (frameGenRequested.load(std::memory_order_relaxed))
-        frameGenSources.fetch_add(1, std::memory_order_relaxed);
     if (DiagnosticsEnabled()) {
         metricPresents.fetch_add(1, std::memory_order_relaxed);
         ticket->diagnosticQueued = std::chrono::steady_clock::now();
@@ -779,6 +799,7 @@ void NativeScreen::Worker() {
             if (dirty && sceneCurrent && !surfaceDirty && !optionsDirty && !stop) {
                 refreshed.desktopSize = latest.desktopSize;
                 refreshed.keyboardOffset = keyboardOffset;
+                refreshed.frameGenSourceWindow = latest.frameGenSourceWindow;
                 refreshed.frameGenSourceFrames = latest.frameGenSourceFrames;
                 refreshed.entries = latest.entries;
                 refreshed.requests.swap(latest.requests);
@@ -800,6 +821,7 @@ void NativeScreen::Worker() {
         if (changed) {
             frame.desktopSize = refreshed.desktopSize;
             frame.keyboardOffset = refreshed.keyboardOffset;
+            frame.frameGenSourceWindow = refreshed.frameGenSourceWindow;
             frame.frameGenSourceFrames = refreshed.frameGenSourceFrames;
             frame.entries.swap(refreshed.entries);
             frame.requests.swap(refreshed.requests);
@@ -835,6 +857,7 @@ void NativeScreen::Worker() {
             if (!recycled.empty()) { frame = std::move(recycled.back()); recycled.pop_back(); }
             frame.desktopSize = latest.desktopSize;
             frame.keyboardOffset = keyboardOffset;
+            frame.frameGenSourceWindow = latest.frameGenSourceWindow;
             frame.frameGenSourceFrames = latest.frameGenSourceFrames;
             frame.entries = latest.entries;
             frame.requests.swap(latest.requests);

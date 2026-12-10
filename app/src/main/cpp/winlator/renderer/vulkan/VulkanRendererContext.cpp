@@ -609,27 +609,58 @@ void VulkanRendererContext::createSwapchain() {
         if (vk_.CreateSemaphore(device,&si,nullptr,&sem)!=VK_SUCCESS) throw std::runtime_error("present semaphore");
 }
 
+VkResult VulkanRendererContext::createWindowRenderPass(VkImageLayout finalLayout, VkAttachmentLoadOp loadOp,
+                                                      VkRenderPass& pass) {
+    VkAttachmentDescription attachment{};
+    attachment.format = swapchainFmt;
+    attachment.samples = VK_SAMPLE_COUNT_1_BIT;
+    attachment.loadOp = loadOp;
+    attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    attachment.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    attachment.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    attachment.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    attachment.finalLayout = finalLayout;
+
+    VkAttachmentReference color{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
+    VkSubpassDescription subpass{};
+    subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+    subpass.colorAttachmentCount = 1;
+    subpass.pColorAttachments = &color;
+
+    // These passes share graphics pipelines and must have identical dependencies.
+    // The swapchain path waits at color output. The offscreen target is read by
+    // transfers before reuse and after rendering.
+    VkSubpassDependency dependencies[2]{};
+    dependencies[0].srcSubpass = VK_SUBPASS_EXTERNAL;
+    dependencies[0].dstSubpass = 0;
+    dependencies[0].srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT;
+    dependencies[0].dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    dependencies[0].srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+    dependencies[0].dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    dependencies[1].srcSubpass = 0;
+    dependencies[1].dstSubpass = VK_SUBPASS_EXTERNAL;
+    dependencies[1].srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    dependencies[1].dstStageMask = VK_PIPELINE_STAGE_TRANSFER_BIT;
+    dependencies[1].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    dependencies[1].dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+
+    VkRenderPassCreateInfo info{};
+    info.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
+    info.attachmentCount = 1;
+    info.pAttachments = &attachment;
+    info.subpassCount = 1;
+    info.pSubpasses = &subpass;
+    info.dependencyCount = 2;
+    info.pDependencies = dependencies;
+    return vk_.CreateRenderPass(device, &info, nullptr, &pass);
+}
+
 void VulkanRendererContext::createRenderPass() {
-    VkAttachmentDescription att{}; att.format=swapchainFmt; att.samples=VK_SAMPLE_COUNT_1_BIT;
-    att.loadOp=VK_ATTACHMENT_LOAD_OP_CLEAR; att.storeOp=VK_ATTACHMENT_STORE_OP_STORE;
-    att.stencilLoadOp=VK_ATTACHMENT_LOAD_OP_DONT_CARE; att.stencilStoreOp=VK_ATTACHMENT_STORE_OP_DONT_CARE;
-    att.initialLayout=VK_IMAGE_LAYOUT_UNDEFINED; att.finalLayout=VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
-    VkAttachmentReference ref{0,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
-    VkSubpassDescription sub{}; sub.pipelineBindPoint=VK_PIPELINE_BIND_POINT_GRAPHICS;
-    sub.colorAttachmentCount=1; sub.pColorAttachments=&ref;
-    VkSubpassDependency dep{}; dep.srcSubpass=VK_SUBPASS_EXTERNAL; dep.dstSubpass=0;
-    dep.srcStageMask=VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT; dep.srcAccessMask=0;
-    dep.dstStageMask=VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-    dep.dstAccessMask=VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-    VkRenderPassCreateInfo ci{}; ci.sType=VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
-    ci.attachmentCount=1; ci.pAttachments=&att; ci.subpassCount=1; ci.pSubpasses=&sub;
-    ci.dependencyCount=1; ci.pDependencies=&dep;
-    if (vk_.CreateRenderPass(device,&ci,nullptr,&renderPass)!=VK_SUCCESS) throw std::runtime_error("renderpass");
+    if (createWindowRenderPass(VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_ATTACHMENT_LOAD_OP_CLEAR, renderPass) != VK_SUCCESS)
+        throw std::runtime_error("renderpass");
 #ifdef LUDASHI_NATIVE_X11
-    // Load/store operations do not affect render-pass compatibility. The same
-    // framebuffers/pipelines can use this pass when an opaque draw covers them.
-    att.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-    if (vk_.CreateRenderPass(device,&ci,nullptr,&nativeNoClearPass)!=VK_SUCCESS) {
+    if (createWindowRenderPass(VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+                               nativeNoClearPass) != VK_SUCCESS) {
         nativeNoClearPass = VK_NULL_HANDLE;
         RLOG_E("Native no-clear render pass unavailable; using CLEAR");
     }
@@ -638,39 +669,7 @@ void VulkanRendererContext::createRenderPass() {
 
 void VulkanRendererContext::createFrameGenRenderPass() {
     if (frameGenRenderPass != VK_NULL_HANDLE) return;
-    VkAttachmentDescription att{}; att.format=swapchainFmt; att.samples=VK_SAMPLE_COUNT_1_BIT;
-    att.loadOp=VK_ATTACHMENT_LOAD_OP_CLEAR; att.storeOp=VK_ATTACHMENT_STORE_OP_STORE;
-    att.stencilLoadOp=VK_ATTACHMENT_LOAD_OP_DONT_CARE; att.stencilStoreOp=VK_ATTACHMENT_STORE_OP_DONT_CARE;
-    att.initialLayout=VK_IMAGE_LAYOUT_UNDEFINED; att.finalLayout=VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
-    VkAttachmentReference ref{0,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
-    VkSubpassDescription sub{}; sub.pipelineBindPoint=VK_PIPELINE_BIND_POINT_GRAPHICS;
-    sub.colorAttachmentCount=1; sub.pColorAttachments=&ref;
-    VkSubpassDependency dep{}; dep.srcSubpass=VK_SUBPASS_EXTERNAL; dep.dstSubpass=0;
-    dep.srcStageMask=VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT; dep.srcAccessMask=0;
-    dep.dstStageMask=VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-    dep.dstAccessMask=VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-    VkRenderPassCreateInfo ci{}; ci.sType=VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
-    ci.attachmentCount=1; ci.pAttachments=&att; ci.subpassCount=1; ci.pSubpasses=&sub;
-    ci.dependencyCount=1; ci.pDependencies=&dep;
-    att.finalLayout = VK_IMAGE_LAYOUT_GENERAL;
-    VkSubpassDependency frameGenDeps[2]{};
-    frameGenDeps[0].srcSubpass = VK_SUBPASS_EXTERNAL;
-    frameGenDeps[0].dstSubpass = 0;
-    frameGenDeps[0].srcStageMask = VK_PIPELINE_STAGE_TRANSFER_BIT |
-                                        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
-    frameGenDeps[0].dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-    frameGenDeps[0].srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_SHADER_READ_BIT;
-    frameGenDeps[0].dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-    frameGenDeps[1].srcSubpass = 0;
-    frameGenDeps[1].dstSubpass = VK_SUBPASS_EXTERNAL;
-    frameGenDeps[1].srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-    frameGenDeps[1].dstStageMask = VK_PIPELINE_STAGE_TRANSFER_BIT |
-                                        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
-    frameGenDeps[1].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-    frameGenDeps[1].dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_SHADER_READ_BIT;
-    ci.dependencyCount = 2;
-    ci.pDependencies = frameGenDeps;
-    if (vk_.CreateRenderPass(device, &ci, nullptr, &frameGenRenderPass) != VK_SUCCESS)
+    if (createWindowRenderPass(VK_IMAGE_LAYOUT_GENERAL, VK_ATTACHMENT_LOAD_OP_CLEAR, frameGenRenderPass) != VK_SUCCESS)
         throw std::runtime_error("framegen renderpass");
 }
 
@@ -1119,8 +1118,9 @@ bool VulkanRendererContext::processFrameGeneration(VkCommandBuffer command, VkIm
 void VulkanRendererContext::copyFrameGenTarget(VkCommandBuffer cb,
                                                 const FrameGenTarget& src,
                                                 VkImage dst) {
+    // Chain the layout transition to the acquire semaphore wait at TRANSFER.
     transition(cb, dst, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-               0, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+               0, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
                VK_PIPELINE_STAGE_TRANSFER_BIT);
 
     VkImageCopy copy{};
@@ -1623,9 +1623,16 @@ void VulkanRendererContext::renderFrame() {
 
         // Sample the source count after the native adapter has latched the scene.
         if (useFrameGeneration) {
-            generatedCount = frameGenerator->plan(frameGenCapacity(),
-                frameGenSourceFrames.load(std::memory_order_relaxed));
-            if (!frameGenerator->needsHistory()) useFrameGeneration = false;
+            if (frameGenSourceWindow != frameGenHistoryWindow) {
+                frameGenerator->reset();
+                frameGenHistoryWindow = frameGenSourceWindow;
+            }
+            if (frameGenSourceWindow != 0) {
+                generatedCount = frameGenerator->plan(frameGenCapacity(), frameGenSourceFrames);
+                useFrameGeneration = frameGenerator->needsHistory();
+            } else {
+                useFrameGeneration = false;
+            }
         }
 
         // Pin the draw list before releasing renderMutex: removeWindow may run
@@ -2239,8 +2246,9 @@ void VulkanRendererContext::configureFrameGeneration(bool enabled,
     }
 }
 
-void VulkanRendererContext::setFrameGenerationSourceCount(uint64_t count) {
-    frameGenSourceFrames.store(count, std::memory_order_relaxed);
+void VulkanRendererContext::setFrameGenerationSource(uint32_t window, uint64_t count) {
+    frameGenSourceWindow = window;
+    frameGenSourceFrames = count;
 }
 
 bool VulkanRendererContext::isFrameGenerationSupported() const {

@@ -51,6 +51,7 @@ struct NativeFrame {
     bool commandCacheEnabled{true};
     bool keyboardOffset{};
     std::pair<u16, u16> desktopSize{};
+    u32 frameGenSourceWindow{};
     u64 frameGenSourceFrames{};
     std::vector<NativeEntry> entries;
     std::vector<sp<PresentTicket>> requests;
@@ -192,6 +193,7 @@ private:
     // through their entries and do not copy this index.
     struct Scene : NativeFrame {
         void Reindex();
+        void SelectFrameGenSource(int width, int height);
         NativeEntry* FindEntry(u32 window);
         std::vector<std::pair<u32, size_t>> entriesByWindow;
     };
@@ -228,7 +230,6 @@ private:
     NativeVisualState visualState;
     u64 visualRevision{}, appliedVisualRevision{};
     std::atomic<bool> frameGenRequested{false};
-    std::atomic<u64> frameGenSources{0};
     size_t gpuPending{};
     bool fullscreen{}, cursorVisible{true}, keyboardOffset{};
     int fps{};

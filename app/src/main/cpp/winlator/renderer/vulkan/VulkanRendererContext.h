@@ -252,7 +252,7 @@ public:
         return frameGenDeviceSupported;
     }
     bool processFrameGeneration(VkCommandBuffer cb, VkImage source, uint32_t generatedCount);
-    void setFrameGenerationSourceCount(uint64_t count);
+    void setFrameGenerationSource(uint32_t window, uint64_t count);
     bool isFrameGenerationSupported() const;
     bool isFrameGenerationEnabled() const;
     uint64_t getGeneratedFrameCount() const;
@@ -422,7 +422,10 @@ public:
     uint32_t frameGenTargetRate = 0;
     float frameGenFlowScale = 0.60f;
     float frameGenRefreshRate = 0.0f;
-    std::atomic<uint64_t> frameGenSourceFrames{0};
+    // Updated by the native renderer on the render thread.
+    uint32_t frameGenSourceWindow = 0;
+    uint32_t frameGenHistoryWindow = 0;
+    uint64_t frameGenSourceFrames = 0;
     std::atomic<uint64_t> frameGenGeneratedFrames{0};
 
     VkSampler        sampler    = VK_NULL_HANDLE;
@@ -468,6 +471,7 @@ public:
     void pickPhysicalDevice();
     void createLogicalDevice();
     void createSwapchain();
+    VkResult createWindowRenderPass(VkImageLayout finalLayout, VkAttachmentLoadOp loadOp, VkRenderPass& pass);
     void createRenderPass();
     void createFrameGenRenderPass();
     void createDSLayout();

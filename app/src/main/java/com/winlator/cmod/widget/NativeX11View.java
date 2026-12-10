@@ -91,10 +91,10 @@ public final class NativeX11View extends XServerRendererView implements SurfaceH
                         if (windowChanged) {
                             resetHudFrameCounters();
                         } else {
-                            if (newSourceBaseline && modernHud != null) modernHud.restartNativeFrameSample();
                             if ((newSourceBaseline || newGeneratedBaseline) && classicHud != null)
                                 classicHud.resetNativeFrameCounter();
                         }
+                        if (newSourceBaseline && modernHud != null) modernHud.startNativeFrameSample();
                         if (windowChanged || !hudRenderer.equals(sample[2]) || !hudGpu.equals(sample[3])) {
                             String rendererName = sample[2];
                             if (rendererName.isEmpty() && getContext() instanceof com.winlator.cmod.XServerDisplayActivity)
@@ -114,7 +114,7 @@ public final class NativeX11View extends XServerRendererView implements SurfaceH
                             // LSFG can toggle or reset independently of the game's frame counter.
                             long generatedDelta = newGeneratedBaseline ? 0 : generatedFrames - hudGeneratedFrames;
                             long interval = now - hudTime;
-                            if (modernHud != null) modernHud.onNativeFrames(sourceDelta, generatedDelta, interval);
+                            if (modernHud != null) modernHud.onNativeFrames(sourceDelta, generatedDelta);
                             if (!newGeneratedBaseline && classicHud != null)
                                 classicHud.onNativeFrames(sourceDelta + generatedDelta, interval);
                         }

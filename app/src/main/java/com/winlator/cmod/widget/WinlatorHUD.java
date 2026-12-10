@@ -230,7 +230,7 @@ public class WinlatorHUD extends View {
     private float snapFps = 0;
     private boolean nativeFrameMeter;
     private double snapSourceFrameTimeMs;
-    private long nativeSourceFrames, nativeGeneratedFrames, nativeElapsedMs;
+    private long nativeSourceFrames, nativeGeneratedFrames;
 
     private int snapGpu = -1, snapCpu = -1, snapCpuTemp = -1;
     // Battery power magnitude in mW; PWR_NA when unavailable.
@@ -504,22 +504,27 @@ public class WinlatorHUD extends View {
         resetFrameStats();
     }
 
-    void restartNativeFrameSample() {
-        nativeSourceFrames = nativeGeneratedFrames = nativeElapsedMs = 0;
+    void startNativeFrameSample() {
+        nativeSourceFrames = nativeGeneratedFrames = 0;
+        lastFpsNs = System.nanoTime();
     }
 
     void pauseNativeFrameSampling() {
-        restartNativeFrameSample();
+        nativeSourceFrames = nativeGeneratedFrames = 0;
+        lastFpsNs = 0;
         if (graphCount > 0 && graphPausedAtNs == 0L) {
             graphPausedAtNs = System.nanoTime();
         }
     }
 
-    void onNativeFrames(long sourceCount, long generatedCount, long intervalMs) {
-        if (!userEnabled || intervalMs <= 0) return;
+    void onNativeFrames(long sourceCount, long generatedCount) {
+        if (!userEnabled) return;
+        if (lastFpsNs == 0) {
+            startNativeFrameSample();
+            return;
+        }
         nativeSourceFrames += sourceCount;
         nativeGeneratedFrames += generatedCount;
-        nativeElapsedMs += intervalMs;
     }
 
     public void update() {
@@ -936,21 +941,22 @@ public class WinlatorHUD extends View {
 
     private void snapshot() {
         long now = System.nanoTime();
-        if (lastFpsNs == 0) lastFpsNs = now;
+        if (lastFpsNs == 0) {
+            if (nativeFrameMeter) return;
+            lastFpsNs = now;
+        }
         long dt = now - lastFpsNs;
         if (dt < FPS_SNAPSHOT_MIN_NS) return;
 
         long frames;
         if (nativeFrameMeter) {
-            if (nativeElapsedMs < FPS_SNAPSHOT_MIN_NS / 1_000_000L) return;
             frames = nativeSourceFrames + nativeGeneratedFrames;
-            snapFps = frames * 1000f / nativeElapsedMs;
-            snapSourceFrameTimeMs = nativeSourceFrames > 0 ? (double) nativeElapsedMs / nativeSourceFrames : 0;
-            restartNativeFrameSample();
+            snapSourceFrameTimeMs = nativeSourceFrames > 0 ? dt / (nativeSourceFrames * 1_000_000.0) : 0;
+            nativeSourceFrames = nativeGeneratedFrames = 0;
         } else {
             frames = frameCount.getAndSet(0);
-            snapFps = frames * 1_000_000_000f / dt;
         }
+        snapFps = frames * 1_000_000_000f / dt;
         lastFpsNs = now;
 
         int fps = Math.round(snapFps);
@@ -1983,7 +1989,7 @@ public class WinlatorHUD extends View {
     }
 
     private void resetFrameStats() {
-        restartNativeFrameSample();
+        nativeSourceFrames = nativeGeneratedFrames = 0;
         frameCount.set(0);
         frameTimes.reset();
         snapFps = 0;

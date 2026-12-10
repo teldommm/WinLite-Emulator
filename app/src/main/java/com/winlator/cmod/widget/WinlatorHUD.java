@@ -151,7 +151,7 @@ public class WinlatorHUD extends View {
     };
 
     private float TS, TSR, PAD, CORNER;
-    private float horizontalGraphWidth, verticalGraphWidth, verticalGraphEndPadding;
+    private float horizontalGraphWidth, minVerticalGraphWidth;
     private float wHorizontalPercent, wHorizontalTemp, wHorizontalPower;
     private float wHorizontalFps, wHorizontalAvg;
     private float textBaselineOffset, rendererBaselineOffset, separatorBaselineOffset, separatorTextOffset;
@@ -307,9 +307,8 @@ public class WinlatorHUD extends View {
 
         float density = context.getResources().getDisplayMetrics().density;
         TS = 12f * density;
-        horizontalGraphWidth = 72f * density;
-        verticalGraphWidth = 84f * density;
-        verticalGraphEndPadding = 18f * density;
+        horizontalGraphWidth = 84f * density;
+        minVerticalGraphWidth = 84f * density;
         TSR = 11f * density;
         PAD = 6f * density;
         CORNER = 5f * density;
@@ -1309,8 +1308,7 @@ public class WinlatorHUD extends View {
         }
 
         if ((showMask & SHOW_FRAME_GRAPH) != 0) {
-            drawFrameGraph(canvas, PAD, baseline - textBaselineOffset,
-                    Math.min(verticalGraphWidth, width - PAD - verticalGraphEndPadding));
+            drawFrameGraph(canvas, PAD, baseline - textBaselineOffset, width - PAD * 2);
         }
     }
 
@@ -1475,7 +1473,7 @@ public class WinlatorHUD extends View {
             width = Math.max(width, PAD * 2 + measureFpsValues(false));
         }
         if ((showMask & SHOW_FRAME_GRAPH) != 0) {
-            width = Math.max(width, PAD + verticalGraphWidth + verticalGraphEndPadding);
+            width = Math.max(width, PAD * 2 + minVerticalGraphWidth);
         }
         return width;
     }
@@ -1523,7 +1521,7 @@ public class WinlatorHUD extends View {
             width = Math.max(width, PAD * 2 + measureFpsValues(true));
         }
         if ((showMask & SHOW_FRAME_GRAPH) != 0) {
-            width = Math.max(width, PAD + verticalGraphWidth + verticalGraphEndPadding);
+            width = Math.max(width, PAD * 2 + minVerticalGraphWidth);
         }
         return width;
     }

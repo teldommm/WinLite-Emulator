@@ -25,22 +25,6 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Clone libadrenotools specific commit
-        run: |
-          rm -rf app/src/main/cpp/adrenotools
-          git clone https://github.com/Pipetto-crypto/libadrenotools.git \
-            app/src/main/cpp/adrenotools
-          cd app/src/main/cpp/adrenotools
-          git checkout 8483dfdaa2abf97ee89ad0e5f337e7b508550c6b
-
-      - name: Clone linkernsbypass inside adrenotools
-        run: |
-          mkdir -p app/src/main/cpp/adrenotools/lib
-          git clone https://github.com/Pipetto-crypto/liblinkernsbypass.git \
-            app/src/main/cpp/adrenotools/lib/linkernsbypass
-          cd app/src/main/cpp/adrenotools/lib/linkernsbypass
-          git checkout b10d48548d608dfca38ffc449d0350335b2f3737
-
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:

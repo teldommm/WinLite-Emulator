@@ -11,8 +11,9 @@ target_link_options(VkLayer_vulkan_pacer PRIVATE -Wl,-Bsymbolic-functions -Wl,--
 
 set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -O2 -Wno-unused-function -Wimplicit-function-declaration")
 
-# libadrenotools is third-party code (cloned by CI): its warnings are not ours to fix, so they
-# are muted for that directory only.
+# Vendored Android driver loader sources:
+# https://github.com/Pipetto-crypto/libadrenotools/tree/8483dfdaa2abf97ee89ad0e5f337e7b508550c6b
+# https://github.com/Pipetto-crypto/liblinkernsbypass/tree/b10d48548d608dfca38ffc449d0350335b2f3737
 set_property(DIRECTORY APPEND PROPERTY COMPILE_OPTIONS
         -Wno-missing-designated-field-initializers -Wno-format-truncation)
 add_subdirectory(adrenotools)

@@ -160,8 +160,6 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.function.BiConsumer;
-import java.util.function.BiFunction;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -1457,14 +1455,8 @@ public class XServerDisplayActivity extends AppCompatActivity {
                 : (container != null ? container.getRendererFilterMode() : 0));
         vkRenderer.setPerfHintEnabled(shortcut != null ? shortcut.isPerfHintEnabled()
                 : (container != null && container.isPerfHintEnabled()));
-        if (container != null && migrateLsfgExtras(container::getExtra, container::putExtra)) {
-            container.saveData();
-        }
-        if (shortcut != null && migrateLsfgExtras(shortcut::getExtra, shortcut::putExtra)) {
-            shortcut.saveData();
-        }
-        String targetRate = readLsfgTargetRate();
-        String flowScale = readLsfgFlowScale();
+        String targetRate = readGraphicsExtra("lsfgTargetRate");
+        String flowScale = readGraphicsExtra("lsfgFlowScale");
         String customTargetFps = readGraphicsExtra("lsfgCustomTargetFps");
         final LsfgPanelState lsfg = new LsfgPanelState(
                 "1".equals(readGraphicsExtra("lsfgEnabled")),
@@ -2183,53 +2175,6 @@ public class XServerDisplayActivity extends AppCompatActivity {
         }
         renderer.setLsfgSettings(cachePath, settings.getMultiplier(), settings.getTargetRate(),
                 settings.getFlowScale());
-    }
-
-    private static boolean migrateLsfgExtras(BiFunction<String, String, String> readExtra,
-                                             BiConsumer<String, String> writeExtra) {
-        boolean changed = false;
-        for (String suffix : new String[]{"Enabled", "Multiplier", "TargetRate", "CustomTargetFps",
-                "FlowScale", "TargetMode", "TargetFps", "Quality"}) {
-            String oldKey = "wfg" + suffix;
-            String value = readExtra.apply(oldKey, null);
-            if (value == null) continue;
-
-            String key = "lsfg" + suffix;
-            if (!value.isEmpty() && readExtra.apply(key, "").isEmpty()) {
-                writeExtra.accept(key, value);
-            }
-            writeExtra.accept(oldKey, null);
-            changed = true;
-        }
-        return changed;
-    }
-
-    private String readLsfgTargetRate() {
-        if (shortcut != null && shortcut.getExtra("lsfgTargetRate", "").isEmpty()) {
-            String mode = shortcut.getExtra("lsfgTargetMode", "");
-            if (!mode.isEmpty()) return legacyLsfgTargetRate(mode, shortcut.getExtra("lsfgTargetFps", ""));
-        }
-        String rate = readGraphicsExtra("lsfgTargetRate");
-        return rate.isEmpty()
-                ? legacyLsfgTargetRate(readGraphicsExtra("lsfgTargetMode"), readGraphicsExtra("lsfgTargetFps"))
-                : rate;
-    }
-
-    private String legacyLsfgTargetRate(String mode, String fps) {
-        if (!"1".equals(mode)) return "0";
-        if ("0".equals(fps.trim())) return "-1";
-        int target = parsePositiveOrZero(fps);
-        return String.valueOf(target > 0 ? target : LsfgPanelState.DEFAULT_TARGET_FPS);
-    }
-
-    private String readLsfgFlowScale() {
-        if (shortcut != null && shortcut.getExtra("lsfgFlowScale", "").isEmpty()) {
-            String quality = shortcut.getExtra("lsfgQuality", "");
-            if (!quality.isEmpty()) return "0".equals(quality) ? "50" : "70";
-        }
-        String flowScale = readGraphicsExtra("lsfgFlowScale");
-        if (!flowScale.isEmpty()) return flowScale;
-        return "0".equals(readGraphicsExtra("lsfgQuality")) ? "50" : "70";
     }
 
     private void saveLsfgSettings(LsfgPanelState lsfg, boolean qualitySelected) {

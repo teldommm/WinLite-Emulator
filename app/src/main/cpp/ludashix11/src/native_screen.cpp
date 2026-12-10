@@ -1,4 +1,5 @@
 #include "base/diagnostics.h"
+#include "base/rectangle.h"
 #include "native_screen.h"
 #include "core/window_node.h"
 #include "core/window_tree.h"
@@ -129,7 +130,6 @@ u64 NativeScreen::SetVisualOptions(NativeVisualOptions options) {
     std::lock_guard lock(state);
     if (options == visualOptions) return visualRevision;
     visualOptions = std::move(options);
-    frameGenRequested.store(visualOptions.frameGen, std::memory_order_relaxed);
     ++visualRevision;
     visualDirty = true; dirty = true; cv.notify_one();
     return visualRevision;
@@ -288,6 +288,44 @@ NativeEntry* NativeScreen::Scene::FindEntry(u32 window) {
     if (position == entriesByWindow.end() || position->first != window) return nullptr;
     return &entries[position->second];
 }
+bool NativeScreen::Scene::IsEntryVisible(const NativeEntry& entry) const {
+    const auto bounds = [](const NativeEntry& layer) -> Rect {
+        return {layer.x, layer.y, layer.x + layer.drawable->GetWidth(),
+                layer.y + layer.drawable->GetHeight()};
+    };
+    const Rect visible = bounds(entry).Intersection({0, 0, desktopSize.first, desktopSize.second});
+    if (visible.Empty()) return false;
+
+    // Scene entries are ordered back to front. Subtract the opaque layers
+    // above this entry, including coverage formed by several windows.
+    std::vector<Rect> uncovered, next;
+    for (auto layer = &entry + 1; layer != entries.data() + entries.size(); ++layer) {
+        if (!layer->opaque) continue;
+        const Rect cover = bounds(*layer);
+        if (!cover.Overlaps(visible)) continue;
+        if (cover.Contains(visible)) return false;
+        if (uncovered.empty()) uncovered.push_back(visible);
+        for (const Rect& area : uncovered) {
+            const Rect cut = area.Intersection(cover);
+            if (cut.Empty()) {
+                next.push_back(area);
+                continue;
+            }
+            const Rect pieces[] = {
+                {area.left, area.top, area.right, cut.top},
+                {area.left, cut.bottom, area.right, area.bottom},
+                {area.left, cut.top, cut.left, cut.bottom},
+                {cut.right, cut.top, area.right, cut.bottom}
+            };
+            for (const Rect& piece : pieces)
+                if (!piece.Empty()) next.push_back(piece);
+        }
+        if (next.empty()) return false;
+        uncovered.swap(next);
+        next.clear();
+    }
+    return true;
+}
 void NativeScreen::PostInvalidate(sp<PresentTicket> present) {
     const bool trace = DiagnosticsEnabled();
     if (trace) metricSceneBuilds.fetch_add(1, std::memory_order_relaxed);
@@ -311,6 +349,12 @@ void NativeScreen::PostInvalidate(sp<PresentTicket> present) {
     frame.cursorPixels = cursor ? cursor->Pixels() : nullptr;
     frame.cursorX = cursorX; frame.cursorY = cursorY;
     std::lock_guard lock(state);
+    frame.frameGenSourceFrames = latest.frameGenSourceFrames;
+    if (visualOptions.frameGen && present) {
+        const auto* entry = frame.FindEntry(present->window);
+        if (entry && entry->ticket == present && frame.IsEntryVisible(*entry))
+            ++frame.frameGenSourceFrames;
+    }
     // Entries retain their Present tickets independently. This separate list
     // measures queue time and coalescing; it never controls protocol release.
     if (trace) {
@@ -321,8 +365,6 @@ void NativeScreen::PostInvalidate(sp<PresentTicket> present) {
         }
         if (present) frame.requests.push_back(std::move(present));
     }
-    if (frameGenRequested.load(std::memory_order_relaxed))
-        frame.frameGenSourceFrames = frameGenSources.load(std::memory_order_relaxed);
     latest = std::move(frame);
     sceneCurrent = true;
     // A pending scene is replaced in place; it needs no additional wake.
@@ -353,6 +395,13 @@ bool NativeScreen::PatchPresent(const sp<PresentTicket>& ticket, const sp<Presen
     entry->ticket = ticket;
     entry->pixels = ticket->drawable->Pixels();
     entry->revision = ticket->drawable->Revision();
+    if (visualOptions.frameGen) {
+        if (!latest.IsEntryVisible(*entry)) {
+            if (DiagnosticsEnabled()) metricOffscreenPresents.fetch_add(1, std::memory_order_relaxed);
+            return true;
+        }
+        ++latest.frameGenSourceFrames;
+    }
     // A frame already claimed by Draw owns its separate request list. Updating
     // this pending snapshot never drops the resource references of that frame.
     const bool trace = DiagnosticsEnabled();
@@ -364,8 +413,6 @@ bool NativeScreen::PatchPresent(const sp<PresentTicket>& ticket, const sp<Presen
     } else if (!latest.requests.empty()) {
         latest.requests.clear();
     }
-    if (frameGenRequested.load(std::memory_order_relaxed))
-        latest.frameGenSourceFrames = frameGenSources.load(std::memory_order_relaxed);
     // Do not wake a slot-blocked worker for every producer Present. It will
     // consume the newest snapshot after retirement notifies cv, or after Draw.
     if (!std::exchange(dirty, true)) cv.notify_one();
@@ -448,8 +495,6 @@ void NativeScreen::HudFrame(u32 id) {
 }
 void NativeScreen::Present(sp<PresentTicket> ticket) {
     if (!FenceTriggered(ticket->waitFence)) { waiting.push_back(std::move(ticket)); return; }
-    if (frameGenRequested.load(std::memory_order_relaxed))
-        frameGenSources.fetch_add(1, std::memory_order_relaxed);
     if (DiagnosticsEnabled()) {
         metricPresents.fetch_add(1, std::memory_order_relaxed);
         ticket->diagnosticQueued = std::chrono::steady_clock::now();
@@ -909,7 +954,7 @@ void NativeScreen::Worker() {
             if (submitted) {
                 inFlight.push_back(std::move(frame));
             }
-            if (frameGenRequested.load(std::memory_order_relaxed)) visualState = renderer->VisualState();
+            if (visualOptions.frameGen) visualState = renderer->VisualState();
             gpuPending = inFlight.size();
             drawing = false;
             cv.notify_all();

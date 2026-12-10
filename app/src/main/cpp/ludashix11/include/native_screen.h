@@ -194,6 +194,7 @@ private:
     struct Scene : NativeFrame {
         void Reindex();
         NativeEntry* FindEntry(u32 window);
+        bool IsEntryVisible(const NativeEntry&) const;
         std::vector<std::pair<u32, size_t>> entriesByWindow;
     };
     struct Timing {
@@ -228,8 +229,6 @@ private:
     NativeVisualOptions visualOptions;
     NativeVisualState visualState;
     u64 visualRevision{}, appliedVisualRevision{};
-    std::atomic<bool> frameGenRequested{false};
-    std::atomic<u64> frameGenSources{0};
     size_t gpuPending{};
     bool fullscreen{}, cursorVisible{true}, keyboardOffset{};
     int fps{};

@@ -953,7 +953,7 @@ void VulkanRendererContext::cleanupSwapchain() {
 uint32_t VulkanRendererContext::desiredFrameGenGenerations() const {
     if (!frameGenRequested) return 0;
     if (frameGenTargetRate != 0) return MAX_FRAMEGEN_GENERATIONS;
-    const uint32_t multiplier = std::clamp(frameGenMultiplier, 2u, aifg::MaxMultiplier);
+    const uint32_t multiplier = std::clamp(frameGenMultiplier, 2u, 4u);
     return std::min(multiplier - 1u, MAX_FRAMEGEN_GENERATIONS);
 }
 
@@ -2170,7 +2170,7 @@ void VulkanRendererContext::configureFrameGeneration(bool enabled,
                                                        int multiplier, int targetRate,
                                                        int flowScalePercent,
                                                        float refreshRate) {
-    const uint32_t newMultiplier = static_cast<uint32_t>(std::clamp(multiplier, 2, static_cast<int>(aifg::MaxMultiplier)));
+    const uint32_t newMultiplier = static_cast<uint32_t>(std::clamp(multiplier, 2, 4));
     const uint32_t newTargetRate = static_cast<uint32_t>(targetRate < 0 ? std::max(1.0f, std::round(refreshRate))
                                                               : std::max(targetRate, 0));
     const float newFlowScale = static_cast<float>(

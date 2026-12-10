@@ -26,7 +26,7 @@ constexpr uint32_t MIN_RATE_SAMPLES = 12;
 size_t Pacer::MaxGenerations() const {
     if (config.multiplier < 2) return 0;
     // Adaptive pacing can use the full generation capacity.
-    if (config.target_rate != 0) return MaxGeneratedFrames;
+    if (config.target_rate != 0) return MaxMultiplier - 1;
     return std::min<size_t>(config.multiplier, MaxMultiplier) - 1;
 }
 
@@ -78,7 +78,7 @@ bool Pacer::RatesSettled() const {
 size_t Pacer::HeadroomLimit() const {
     if (config.refresh_rate <= 0.0f || source_interval <= 0.0f ||
         source_samples < MIN_RATE_SAMPLES) {
-        return MaxGeneratedFrames;
+        return MaxMultiplier - 1;
     }
 
     const float budget = std::ceil(config.refresh_rate * source_interval - HEADROOM_EPSILON);

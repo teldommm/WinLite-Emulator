@@ -1,5 +1,4 @@
 #include "FrameGenerator.h"
-#include "Limits.h"
 
 #include <algorithm>
 #include <array>
@@ -297,7 +296,7 @@ size_t FrameGenerator::historySize() const { return state_->history; }
 
 bool FrameGenerator::record(VkCommandBuffer command, VkImage source, const Target* targets, size_t count) {
     auto& s = *state_;
-    if (!s.ready || s.pending || !source || count > MaxGeneratedFrames || (count && (!s.history || !targets))) return false;
+    if (!s.ready || s.pending || !source || count > 3 || (count && (!s.history || !targets))) return false;
     for (size_t i = 0; i < count; ++i) if (!targets[i].image || !targets[i].view) return false;
     s.barrier(command, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
               VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
@@ -317,7 +316,7 @@ bool FrameGenerator::record(VkCommandBuffer command, VkImage source, const Targe
         const auto& previous = s.frames[(s.next + 2) % 3];
         const auto* older = s.history > 1 ? &s.frames[(s.next + 1) % 3] : nullptr;
         if (!recordStabilityMask(s.pipelines, command, s.geometry, current, previous, older, s.stability)) return false;
-        std::array<OutputFrame, MaxGeneratedFrames> output{};
+        std::array<OutputFrame, 3> output{};
         for (size_t i = 0; i < count; ++i) {
             s.toGeneral(command, targets[i].image, 1);
             output[i].image = {VK_NULL_HANDLE, targets[i].view, VK_IMAGE_LAYOUT_GENERAL};

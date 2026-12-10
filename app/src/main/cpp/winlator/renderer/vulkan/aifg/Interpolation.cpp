@@ -1,5 +1,4 @@
 #include "Interpolation.h"
-#include "Limits.h"
 
 #include <cmath>
 
@@ -214,7 +213,7 @@ bool recordInterpolation(const Pipelines& pipelines, VkCommandBuffer command,
                          const PyramidGeometry& geometry, const FeatureFrame& previous,
                          const FeatureFrame& current, const InterpolationResources& resources,
                          InterpolationOptions options, const OutputFrame* outputs, size_t count) {
-    if (!outputs || !count || count > MaxGeneratedFrames || !geometry.features.back().width ||
+    if (!outputs || !count || count > 3 || !geometry.features.back().width ||
         !geometry.features.back().height) return false;
     for (size_t i = static_cast<size_t>(Shader::pool_small); i < static_cast<size_t>(Shader::Count); ++i) {
         if (!options.widePool && i == static_cast<size_t>(Shader::pool_small_256)) continue;

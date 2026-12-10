@@ -990,7 +990,9 @@ bool VulkanRendererContext::createFrameGenTargets(uint32_t count) {
     destroyFrameGenTargets();
     frameGenTargets.resize(count);
     try {
-        for (FrameGenTarget& target : frameGenTargets) {
+        for (uint32_t index = 0; index < count; ++index) {
+            FrameGenTarget& target = frameGenTargets[index];
+            const bool generated = index >= MAX_FRAMES_IN_FLIGHT;
             target.width = swapchainExt.width;
             target.height = swapchainExt.height;
 
@@ -1003,10 +1005,8 @@ bool VulkanRendererContext::createFrameGenTargets(uint32_t count) {
             imageInfo.arrayLayers = 1;
             imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
             imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
-            imageInfo.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
-                              VK_IMAGE_USAGE_SAMPLED_BIT |
-                              VK_IMAGE_USAGE_STORAGE_BIT |
-                              VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+            imageInfo.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                (generated ? VK_IMAGE_USAGE_STORAGE_BIT : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
             imageInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
             imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
             if (vk_.CreateImage(device, &imageInfo, nullptr, &target.image) != VK_SUCCESS)
@@ -1027,17 +1027,13 @@ bool VulkanRendererContext::createFrameGenTargets(uint32_t count) {
             VkImageViewCreateInfo viewInfo{};
             viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
             viewInfo.image = target.image;
-            viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
+            viewInfo.viewType = generated ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D;
             viewInfo.format = swapchainFmt;
             viewInfo.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
             if (vk_.CreateImageView(device, &viewInfo, nullptr, &target.view) != VK_SUCCESS)
                 throw std::runtime_error("framegen image view");
 
-            if (&target - frameGenTargets.data() >= MAX_FRAMES_IN_FLIGHT) {
-                viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
-                if (vk_.CreateImageView(device, &viewInfo, nullptr, &target.storageView) != VK_SUCCESS)
-                    throw std::runtime_error("framegen storage view");
-            }
+            if (generated) continue;
 
             VkFramebufferCreateInfo framebufferInfo{};
             framebufferInfo.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
@@ -1064,8 +1060,6 @@ void VulkanRendererContext::destroyFrameGenTargets() {
     for (FrameGenTarget& target : frameGenTargets) {
         if (target.framebuffer != VK_NULL_HANDLE)
             vk_.DestroyFramebuffer(device, target.framebuffer, nullptr);
-        if (target.storageView != VK_NULL_HANDLE)
-            vk_.DestroyImageView(device, target.storageView, nullptr);
         if (target.view != VK_NULL_HANDLE)
             vk_.DestroyImageView(device, target.view, nullptr);
         if (target.image != VK_NULL_HANDLE)
@@ -1112,7 +1106,7 @@ bool VulkanRendererContext::processFrameGeneration(VkCommandBuffer command, VkIm
     std::array<aifg::Target, MAX_FRAMEGEN_GENERATIONS> outputs{};
     for (uint32_t i = 0; i < generatedCount; ++i) {
         const auto& target = frameGenTargets[MAX_FRAMES_IN_FLIGHT + i];
-        outputs[i] = {target.image, target.storageView};
+        outputs[i] = {target.image, target.view};
     }
     const bool recorded = frameGenerator->record(command, source, outputs.data(), generatedCount);
     if (!recorded) {
@@ -1876,11 +1870,8 @@ void VulkanRendererContext::renderFrame() {
         const bool queued=result==VK_SUCCESS || result==VK_SUBOPTIMAL_KHR;
         return queued;
     };
-    // Some Android WSI implementations expose several swapchain images but
-    // permit only one image to be dequeued at a time.  Present each output
-    // before acquiring the next one.  With storage-capable swapchains,
-    // interpolated outputs are generated directly into the acquired image;
-    // the final output is the real frame and needs only one image copy.
+    // Some Android WSI implementations permit only one dequeued image.
+    // Present each output before acquiring the next swapchain image.
     if (useFrameGeneration && generatedCount > 0 && firstPresented &&
         !recreateSwapchain) {
         for (uint32_t output = 1; output <= generatedCount; ++output) {

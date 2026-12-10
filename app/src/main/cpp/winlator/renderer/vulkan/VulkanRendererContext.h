@@ -296,7 +296,6 @@ private:
         VkDeviceMemory memory = VK_NULL_HANDLE;
         VkImageView view = VK_NULL_HANDLE;
         VkFramebuffer framebuffer = VK_NULL_HANDLE;
-        VkImageView storageView = VK_NULL_HANDLE;
         uint32_t width = 0;
         uint32_t height = 0;
     };

@@ -202,9 +202,6 @@ private class ContainerEditorStateV2(
     var mouseWarp by mutableStateOf(editing?.getExtra("mouseWarpOverride", "disable") ?: "disable")
     var drives by mutableStateOf(editing?.drives ?: Container.DEFAULT_DRIVES)
 
-    // "Vulkan perf" is the Vulkan renderer plus the PerformanceHint session on the render
-    // thread; the choice persists as the perfHint extra (renderer itself is always Vulkan).
-    var renderer by mutableStateOf(if (editing?.isPerfHintEnabled() == true) "Vulkan perf" else "Vulkan")
     var rendererPresentMode by mutableStateOf(editing?.rendererPresentMode ?: "fifo")
     var rendererSwapRB by mutableStateOf(editing?.getRendererSwapRB() ?: false)
     var rendererDriver by mutableStateOf(editing?.rendererDriverId ?: "system")
@@ -319,7 +316,7 @@ private class ContainerEditorStateV2(
     fun fingerprint(): String = listOf(
         name, screen, audio, audioOptions, directAudioMic, hudMode, locale, soundFont,
         displayMode, desktopTheme, desktopBackground, wallpaperStamp, mouseWarp, drives,
-        renderer, rendererPresentMode, rendererSwapRB, rendererDriver, filterMode, surfaceFormat, surfaceUbwc, perfHint, vulkanPacer,
+        rendererPresentMode, rendererSwapRB, rendererDriver, filterMode, surfaceFormat, surfaceUbwc, perfHint, vulkanPacer,
         graphicsDriver, graphicsConfig,
         wrapper, wrapperConfig, emulator, fexVersion, boxVersion, fexPreset, forceSsbs, boxPreset, exclusive, xinput, dinput,
         syncCpu, threadPlacement, gpuTurboMenu, startup, openGlDefaultInitialized, envVars,
@@ -849,10 +846,9 @@ private fun ContainerCategoryV2(
                     ResolutionField(s.screen) { s.screen = it }
                 }
                 SettingsDivider()
-                SettingChoice(uiStr(R.string.ui_renderer), s.renderer, listOf("Vulkan", "Vulkan perf")) {
-                    s.renderer = it
-                    s.perfHint = it == "Vulkan perf"
-                }
+                SettingChoice(uiStr(R.string.ui_renderer), "Vulkan", listOf("Vulkan")) {}
+                SettingsDivider()
+                SettingToggle(uiStr(R.string.ui_vulkan_perf), s.perfHint) { s.perfHint = it }
                 SettingsDivider()
                 SettingToggle(uiStr(R.string.ui_vulkan_pacer), s.vulkanPacer) { s.vulkanPacer = it }
                 SettingsDivider()

@@ -1023,10 +1023,9 @@ private fun ShortcutCategoryV2(
                     }
                 }
                 SettingsDivider()
-                val renderer = if (s.perfHint) "Vulkan perf" else "Vulkan"
-                SettingChoice(uiStr(R.string.ui_renderer), renderer, listOf("Vulkan", "Vulkan perf")) {
-                    s.savePerfHint(it == "Vulkan perf")
-                }
+                SettingChoice(uiStr(R.string.ui_renderer), "Vulkan", listOf("Vulkan")) {}
+                SettingsDivider()
+                SettingToggle(uiStr(R.string.ui_vulkan_perf), s.perfHint, onChanged = s::savePerfHint)
                 SettingsDivider()
                 SettingToggle(uiStr(R.string.ui_vulkan_pacer), s.vulkanPacer) {
                     s.vulkanPacer = it

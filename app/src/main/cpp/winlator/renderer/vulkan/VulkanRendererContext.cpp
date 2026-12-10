@@ -1914,8 +1914,6 @@ void VulkanRendererContext::renderFrame() {
 
     bool recreateSwapchain = res==VK_ERROR_OUT_OF_DATE_KHR || res==VK_ERROR_SURFACE_LOST_KHR || res==VK_SUBOPTIMAL_KHR;
     const bool firstPresented = res==VK_SUCCESS || res==VK_SUBOPTIMAL_KHR;
-    if (firstPresented)
-        perfHint.reportWork(perfWorkStart, perfTargetNs);
     if (useFrameGeneration && generatedCount > 0 && firstPresented)
         frameGenGeneratedFrames.fetch_add(1, std::memory_order_relaxed);
     auto presentImage = [&](uint32_t index, VkSemaphore semaphore) -> bool {
@@ -2008,6 +2006,10 @@ void VulkanRendererContext::renderFrame() {
 
     if (recreateSwapchain) fbResized.store(true);
     currentFrame=(currentFrame+1)%MAX_FRAMES_IN_FLIGHT;
+
+    // Include the sequential frame generation work in the same report.
+    if (firstPresented)
+        perfHint.reportWork(perfWorkStart, perfTargetNs);
 }
 
 void VulkanRendererContext::onSurfaceResized(int w, int h) {

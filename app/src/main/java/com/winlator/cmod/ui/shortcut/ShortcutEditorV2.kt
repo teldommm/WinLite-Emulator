@@ -95,6 +95,7 @@ import com.winlator.cmod.core.DefaultVersion
 import com.winlator.cmod.core.FileUtils
 import com.winlator.cmod.core.GPUInformation
 import com.winlator.cmod.core.GpuTurbo
+import com.winlator.cmod.core.DirectXInput
 import com.winlator.cmod.core.GameThreadHints
 import com.winlator.cmod.core.OpenGLDriverDefaults
 import com.winlator.cmod.core.AudioOutputSettings
@@ -308,6 +309,7 @@ private class ShortcutEditorStateV2(val shortcut: Shortcut) {
     private var inputType by mutableIntStateOf(shortcut.getExtra("inputType", container.getInputType().toString()).toIntOrNull() ?: container.getInputType())
     var exclusive by mutableStateOf(shortcut.getExtra("exclusiveXInput").let { if (it.isBlank()) container.isExclusiveXInput() else it == "1" })
     var xinput by mutableStateOf((inputType and WinHandler.FLAG_INPUT_TYPE_XINPUT.toInt()) != 0)
+    var directXInput by mutableStateOf(DirectXInput.isEnabled(container, shortcut))
     var dinput by mutableStateOf((inputType and WinHandler.FLAG_INPUT_TYPE_DINPUT.toInt()) != 0)
     var relativeMouse by mutableStateOf(shortcut.getExtra("enableRelativeMouse", "0") == "1")
     // Touch Mode: 0 Trackpad, 1 Touchscreen, 2 Off. Stored in the existing keys so old shortcuts
@@ -1254,6 +1256,11 @@ private fun ShortcutCategoryV2(
                 }
                 SettingsDivider()
                 SettingToggle(uiStr(R.string.ui_enable_xinput), s.xinput, s.exclusive) { s.xinput = it; if (s.exclusive && it && s.dinput) s.dinput = false; s.saveInput() }
+                SettingsDivider()
+                SettingToggle(uiStr(R.string.ui_direct_xinput), s.directXInput, !s.exclusive || s.xinput) {
+                    s.directXInput = it
+                    s.extra(DirectXInput.EXTRA_ENABLED, if (it) "1" else "0")
+                }
                 SettingsDivider()
                 SettingToggle(uiStr(R.string.ui_enable_dinput), s.dinput, s.exclusive) { s.dinput = it; if (s.exclusive && it && s.xinput) s.xinput = false; s.saveInput() }
                 SettingsDivider()

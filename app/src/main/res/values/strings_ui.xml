@@ -425,6 +425,7 @@
     <string name="ui_startup_selection">Startup Selection</string>
     <string name="ui_exclusive_input">Exclusive Input</string>
     <string name="ui_enable_xinput">Enable XInput</string>
+    <string name="ui_direct_xinput">Direct XInput</string>
     <string name="ui_enable_dinput">Enable DInput</string>
     <string name="ui_sync_cpu_topology">Sync CPU Topology</string>
     <string name="ui_thread_placement">Thread Placement (experimental)</string>

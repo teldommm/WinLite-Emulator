@@ -80,6 +80,7 @@ import com.winlator.cmod.core.FileUtils
 import com.winlator.cmod.core.GPUInformation
 import com.winlator.cmod.core.OpenGLDriverDefaults
 import com.winlator.cmod.core.GpuTurbo
+import com.winlator.cmod.core.DirectXInput
 import com.winlator.cmod.core.GameThreadHints
 import com.winlator.cmod.core.ImageUtils
 import com.winlator.cmod.core.AudioOutputSettings
@@ -254,6 +255,7 @@ private class ContainerEditorStateV2(
     var boxPreset by mutableStateOf(editing?.box64Preset ?: Box64Preset.COMPATIBILITY)
 
     var exclusive by mutableStateOf(editing?.isExclusiveXInput ?: true)
+    var directXInput by mutableStateOf(editing?.let { DirectXInput.isEnabled(it, null) } ?: false)
     var xinput by mutableStateOf(editing?.let { (it.inputType and WinHandler.FLAG_INPUT_TYPE_XINPUT.toInt()) != 0 } ?: true)
     var dinput by mutableStateOf(editing?.let { (it.inputType and WinHandler.FLAG_INPUT_TYPE_DINPUT.toInt()) != 0 } ?: false)
     var syncCpu by mutableStateOf(editing?.isSyncCpuTopology ?: false)
@@ -320,7 +322,8 @@ private class ContainerEditorStateV2(
         displayMode, desktopTheme, desktopBackground, wallpaperStamp, mouseWarp, drives,
         rendererPresentMode, rendererSwapRB, rendererDriver, filterMode, surfaceFormat, surfaceUbwc, perfHint, vulkanPacer,
         graphicsDriver, graphicsConfig,
-        wrapper, wrapperConfig, emulator, fexVersion, boxVersion, fexPreset, forceSsbs, boxPreset, exclusive, xinput, dinput,
+        wrapper, wrapperConfig, emulator, fexVersion, boxVersion, fexPreset, forceSsbs, boxPreset,
+        exclusive, xinput, dinput, directXInput,
         syncCpu, threadPlacement, threadHints, gpuTurbo, startup, openGlDefaultInitialized, envVars,
         cpu64.joinToString(), cpu32.joinToString(), components.entries.sortedBy { it.key }.joinToString()
     ).joinToString("|")
@@ -488,6 +491,7 @@ internal fun ContainerEditorV2(editId: Int?, onBack: () -> Unit, onCreated: () -
         container.setShowFPS(state.hudMode != 0)
         container.setDisplayMode(state.displayMode)
         container.setExclusiveXInput(state.exclusive)
+        container.putExtra(DirectXInput.EXTRA_ENABLED, if (state.directXInput) "1" else "0")
         var inputType = 0
         if (state.xinput) inputType = inputType or WinHandler.FLAG_INPUT_TYPE_XINPUT.toInt()
         if (state.dinput) inputType = inputType or WinHandler.FLAG_INPUT_TYPE_DINPUT.toInt()
@@ -572,6 +576,7 @@ internal fun ContainerEditorV2(editId: Int?, onBack: () -> Unit, onCreated: () -
                     .put(DirectAudioDriver.EXTRA_MIC, if (state.directAudioMic) "1" else "0")
                     .put("openGlDefaultInitialized", if (state.openGlDefaultInitialized) "1" else "0")
                     .put("threadPlacement", if (state.threadPlacement) "1" else "0")
+                    .put(DirectXInput.EXTRA_ENABLED, if (state.directXInput) "1" else "0")
                     .put(GameThreadHints.EXTRA_ENABLED, if (state.threadHints) "1" else "0")
                     .put(GpuTurbo.EXTRA_ENABLED, if (state.gpuTurbo) "1" else "0"))
             }
@@ -1067,6 +1072,10 @@ private fun ContainerCategoryV2(
                 SettingsDivider()
                 SettingToggle(uiStr(R.string.ui_enable_xinput), s.xinput, s.exclusive) {
                     s.xinput = it; if (s.exclusive && it && s.dinput) s.dinput = false
+                }
+                SettingsDivider()
+                SettingToggle(uiStr(R.string.ui_direct_xinput), s.directXInput, !s.exclusive || s.xinput) {
+                    s.directXInput = it
                 }
                 SettingsDivider()
                 SettingToggle(uiStr(R.string.ui_enable_dinput), s.dinput, s.exclusive) {

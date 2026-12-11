@@ -56,6 +56,8 @@ public class FakeInputWriter {
     };
 
     private final File eventFile;
+    private final int slot;
+    private final DirectXInputSlots directSlots;
     private RandomAccessFile raf;
     private FileChannel channel;
     private final ByteBuffer buffer;
@@ -68,10 +70,13 @@ public class FakeInputWriter {
     private int prevHatX, prevHatY;
     private boolean hasChanges = false;
 
-    public FakeInputWriter(String fakeInputPath, int slot) {
+    public FakeInputWriter(String fakeInputPath, int slot, DirectXInputSlots directSlots) {
         this.eventFile = new File(fakeInputPath, "event" + slot);
+        this.slot = slot;
+        this.directSlots = directSlots;
         this.buffer = ByteBuffer.allocateDirect(BUFFER_SIZE);
         this.buffer.order(ByteOrder.LITTLE_ENDIAN);
+        if (directSlots != null) directSlots.setConnected(slot, true);
     }
 
     public synchronized boolean open() {
@@ -190,6 +195,7 @@ public class FakeInputWriter {
      */
     public synchronized void destroy() {
         destroyed = true;
+        if (directSlots != null) directSlots.setConnected(slot, false);
         reset();
         close();
         if (eventFile != null && eventFile.exists()) {
@@ -222,7 +228,20 @@ public class FakeInputWriter {
         writeGamepadState(state, 1f);
     }
 
-    public void writeGamepadState(GamepadState state, float rightStickSensitivity) {
+    public synchronized void writeGamepadState(GamepadState state, float rightStickSensitivity) {
+        if (destroyed) return;
+
+        int lx = (int) (state.thumbLX * 32767);
+        int ly = (int) (state.thumbLY * 32767);
+        float rightStickScale = rightStickScale(state.thumbRX, state.thumbRY, rightStickSensitivity);
+        int rx = (int) ((state.thumbRX * rightStickScale) * 32767);
+        int ry = (int) ((state.thumbRY * rightStickScale) * 32767);
+        int tl = (int) (state.triggerL * 255);
+        int tr = (int) (state.triggerR * 255);
+        int hatX = state.dpad[3] ? -1 : (state.dpad[1] ? 1 : 0);
+        int hatY = state.dpad[0] ? -1 : (state.dpad[2] ? 1 : 0);
+        if (directSlots != null) directSlots.publish(slot, state.buttons, lx, ly, rx, ry, tl, tr, hatX, hatY);
+
         if (!isOpen && !open())
             return;
 
@@ -235,12 +254,6 @@ public class FakeInputWriter {
         }
 
         // Sticks
-        int lx = (int) (state.thumbLX * 32767);
-        int ly = (int) (state.thumbLY * 32767);
-        float rightStickScale = rightStickScale(state.thumbRX, state.thumbRY, rightStickSensitivity);
-        int rx = (int) ((state.thumbRX * rightStickScale) * 32767);
-        int ry = (int) ((state.thumbRY * rightStickScale) * 32767);
-
         if (lx != prevThumbLX) {
             prevThumbLX = lx;
             writeEvent(EV_ABS, ABS_X, lx);
@@ -259,8 +272,6 @@ public class FakeInputWriter {
         }
 
         // L2 and R2 (Triggers)
-        int tl = (int) (state.triggerL * 255);
-        int tr = (int) (state.triggerR * 255);
         if (tl != prevTriggerL) {
             prevTriggerL = tl;
             writeEvent(EV_ABS, ABS_BRAKE, tl);
@@ -271,8 +282,6 @@ public class FakeInputWriter {
         }
 
         // D-pad
-        int hatX = state.dpad[3] ? -1 : (state.dpad[1] ? 1 : 0);
-        int hatY = state.dpad[0] ? -1 : (state.dpad[2] ? 1 : 0);
         if (hatX != prevHatX) {
             prevHatX = hatX;
             writeEvent(EV_ABS, ABS_HAT0X, hatX);

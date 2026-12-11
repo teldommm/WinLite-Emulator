@@ -24,6 +24,7 @@ add_library(winlator SHARED
         winlator/sysvshared_memory.c
         winlator/xconnector_epoll.c
         winlator/xinput_stream.c
+        winlator/direct_xinput.c
         winlator/xoutput_stream.c
         winlator/thread_affinity.c
         winlator/gpu_turbo.c

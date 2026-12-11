@@ -138,11 +138,29 @@ tasks.register("prepareKotlinBuildScriptModel"){}
 downloadProton.dependsOn(downloadImageFS)
 preBuild.dependsOn(downloadProton)
 
+def winLiteXInputSource = file("src/main/cpp/winlite-xinput")
+def winLiteXInputAssets = layout.buildDirectory.dir("generated/winliteXInput/assets")
+def winLiteXInputDlls = winLiteXInputAssets.map { it.dir("winlite-xinput") }
+def winLiteXInputCargoTarget = layout.buildDirectory.dir("intermediates/winliteXInput/cargo")
+
+def buildWinLiteXInput = tasks.register("buildWinLiteXInput", Exec) {
+    inputs.file(new File(winLiteXInputSource, "Cargo.toml"))
+    inputs.file(new File(winLiteXInputSource, "build.sh"))
+    inputs.dir(new File(winLiteXInputSource, "src"))
+    inputs.dir(new File(winLiteXInputSource, "def"))
+    outputs.dir(winLiteXInputDlls)
+    environment "CARGO_TARGET_DIR", winLiteXInputCargoTarget.get().asFile.absolutePath
+    commandLine "bash", new File(winLiteXInputSource, "build.sh").absolutePath,
+            "dlls", winLiteXInputDlls.get().asFile.absolutePath
+}
+preBuild.dependsOn(buildWinLiteXInput)
+
 android {
     namespace 'com.winlator.cmod'
     // Keep compileSdk from your current config. If you want to match Termux-X11, you could set to 34.
     compileSdk 35
     buildToolsVersion "35.0.0"
+    sourceSets.main.assets.srcDir(winLiteXInputAssets)
 
     lint {
         disable 'ExpiredTargetSdkVersion'

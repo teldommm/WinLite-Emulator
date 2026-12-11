@@ -10,6 +10,7 @@ import androidx.preference.PreferenceManager;
 import com.winlator.cmod.XServerDisplayActivity;
 import com.winlator.cmod.core.StringUtils;
 import com.winlator.cmod.inputcontrols.ControlsProfile;
+import com.winlator.cmod.inputcontrols.DirectXInputSlots;
 import com.winlator.cmod.inputcontrols.ExternalController;
 import com.winlator.cmod.inputcontrols.FakeInputWriter;
 import com.winlator.cmod.inputcontrols.GamepadState;
@@ -75,6 +76,10 @@ public class WinHandler {
     private final Map<Integer, Integer> deviceToSlot = new java.util.concurrent.ConcurrentHashMap<>();
     private Set<Integer> usedSlots = new HashSet<>();
     private String fakeInputBasePath;
+    private volatile DirectXInputSlots directXInputSlots;
+    private boolean directXInputClosed;
+    private static final byte DIRECT_XINPUT_RUMBLE = 14;
+    private static final int DIRECT_XINPUT_RUMBLE_TAG = 0x31525857; // WXR1 (little endian)
     // Output is held back until prepareGamepadsForWine() has run.
     private volatile boolean gamepadsReady = false;
     // The one fake pad created before Wine starts. It has no owner yet: the first device that
@@ -509,6 +514,17 @@ public void setVibrationEnabledForSlot(int slot, boolean enabled) {
                 xServer.pointer.setPositionSilently(x, y);
                 break;
             }
+            case DIRECT_XINPUT_RUMBLE: {
+                if (directXInputSlots == null || receivePacket.getLength() != 12
+                        || !receivePacket.getAddress().isLoopbackAddress()
+                        || receiveData.getInt() != DIRECT_XINPUT_RUMBLE_TAG) break;
+                int slot = Byte.toUnsignedInt(receiveData.get());
+                int strong = Short.toUnsignedInt(receiveData.getShort());
+                int weak = Short.toUnsignedInt(receiveData.getShort());
+                int duration = Short.toUnsignedInt(receiveData.getShort());
+                triggerVibration(strong, weak, Math.min(duration, 3000), slot);
+                break;
+            }
             default: {
                 // Handle any other request codes if needed
                 break;
@@ -535,6 +551,7 @@ public void setVibrationEnabledForSlot(int slot, boolean enabled) {
                 socket.bind(new InetSocketAddress((InetAddress) null, SERVER_PORT));
 
                 while (running) {
+                    receivePacket.setLength(receiveData.capacity());
                     socket.receive(receivePacket);
 
                     synchronized (actions) {
@@ -638,7 +655,7 @@ public void setVibrationEnabledForSlot(int slot, boolean enabled) {
 
     private void ensureWriter(int slot) {
         if (fakeInputBasePath != null && writers[slot] == null) {
-            writers[slot] = new FakeInputWriter(fakeInputBasePath, slot);
+            writers[slot] = new FakeInputWriter(fakeInputBasePath, slot, directXInputSlots);
             writers[slot].open();
         }
     }
@@ -663,11 +680,8 @@ public void setVibrationEnabledForSlot(int slot, boolean enabled) {
             if (!usedSlots.contains(slot)) {
                 usedSlots.add(slot);
                 deviceToSlot.put(deviceId, slot);
-                if (fakeInputBasePath != null && writers[slot] == null) {
-                    writers[slot] = new FakeInputWriter(fakeInputBasePath, slot);
-                    writers[slot].open();
-                    Log.d("WinHandler", "Assigned device " + deviceId + " to slot " + slot);
-                }
+                ensureWriter(slot);
+                Log.d("WinHandler", "Assigned device " + deviceId + " to slot " + slot);
                 return slot;
             }
         }
@@ -696,6 +710,21 @@ public void setVibrationEnabledForSlot(int slot, boolean enabled) {
         Log.d("WinHandler", "Gamepad output " + (enabled ? "enabled" : "disabled (Gamepad API: none)"));
     }
 
+    public synchronized void setDirectXInputSlots(DirectXInputSlots slots) {
+        if (directXInputClosed) {
+            if (slots != null) slots.close();
+            return;
+        }
+        directXInputSlots = slots;
+    }
+
+    public synchronized void closeDirectXInputSlots() {
+        directXInputClosed = true;
+        DirectXInputSlots slots = directXInputSlots;
+        directXInputSlots = null;
+        if (slots != null) slots.close();
+    }
+
     public void setFakeInputPath(String fakeInputPath) {
         if (fakeInputPath != null && !fakeInputPath.isEmpty()) {
             this.fakeInputBasePath = fakeInputPath;
@@ -714,6 +743,7 @@ public void setVibrationEnabledForSlot(int slot, boolean enabled) {
                 writers[i] = null;
             }
         }
+        closeDirectXInputSlots();
         deviceToSlot.clear();
         usedSlots.clear();
         pendingSlot = -1;

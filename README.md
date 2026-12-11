@@ -34,6 +34,8 @@ Requires an ARM64 device running Android 9 or later.
 ## Building
 JDK 17, Android SDK (compileSdk 35), NDK, Rust with the `aarch64-linux-android` target, `glslang-tools`, `ninja`, `zstd`. Exact steps are in `.github/workflows/build.yml`.
 
+The build also packages the WinLite Direct XInput DLLs for x86, x64, and ARM64X. Their build script uses Rustup and downloads a pinned, checksum-verified llvm-mingw toolchain. Enable **Direct XInput** under **Input** in a container or shortcut.
+
 ```bash
 chmod +x gradlew
 ./gradlew assembleRelease
@@ -43,6 +45,7 @@ chmod +x gradlew
 
 - **Project base:** [Winlator-Ludashi](https://github.com/StevenMXZ/Winlator-Ludashi) by StevenMXZ, built on [Winlator Bionic](https://github.com/Pipetto-crypto/winlator) and [Winlator](https://github.com/brunodev85/winlator). Thanks also to the [coffincolors fork](https://github.com/coffincolors/winlator).
 - **Steam integration:** Winlator-Ludashi, [WinNative](https://github.com/WinNative-Emu/WinNative) and Goldberg Steam Emulator.
+- **Direct XInput:** The original DLL implementation is copyright The412Banner and licensed GPL-3.0-or-later. WinLite adapts it to its controller slots and vibration. [Original source](https://github.com/The412Banner/Bannerlator/tree/0b57791a371ab679747a50c3d443a411c2b7ebe1/app/src/main/cpp/bannerin/xinput).
 - **Rendering and audio:** LSFG Native from [Winlator-Ludashi](https://github.com/StevenMXZ/Winlator-Ludashi), with code from the Eden Emulator Project and lsfg-vk. SGSR by Qualcomm, [DirectAudio](https://github.com/The412Banner/directaudio) by The412Banner, and the Force SSBS approach by Sonicadvance1 and Wine MR 12262.
 - **Runtime and graphics components:** [Wine](https://www.winehq.org/) · [Box86/Box64](https://github.com/ptitSeb) · [FEX-Emu](https://github.com/FEX-Emu/FEX) · [Mesa](https://www.mesa3d.org) · [DXVK](https://github.com/doitsujin/dxvk) · [VKD3D](https://gitlab.winehq.org/wine/vkd3d) · [D8VK](https://github.com/AlpyneDreams/d8vk) · [CNC DDraw](https://github.com/FunkyFr3sh/cnc-ddraw).
 

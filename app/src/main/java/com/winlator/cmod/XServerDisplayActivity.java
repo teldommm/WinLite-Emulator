@@ -59,6 +59,7 @@ import com.winlator.cmod.contents.AdrenotoolsManager;
 import com.winlator.cmod.core.AppUtils;
 import com.winlator.cmod.core.DebugLogFile;
 import com.winlator.cmod.core.DefaultVersion;
+import com.winlator.cmod.core.DirectXInput;
 import com.winlator.cmod.core.GpuTurbo;
 import com.winlator.cmod.core.EnvVars;
 import com.winlator.cmod.core.GpuSpoof;
@@ -1094,6 +1095,7 @@ public class XServerDisplayActivity extends AppCompatActivity {
     protected void onDestroy() {
         gameInForeground = false;
         stopThreadHints();
+        if (winHandler != null) winHandler.closeDirectXInputSlots();
         releaseInGameControlsEditor();
         if (current == this) current = null;
         if (winlatorLogcatLogger != null) {
@@ -1363,6 +1365,12 @@ public class XServerDisplayActivity extends AppCompatActivity {
         com.winlator.cmod.steam.SteamLaunch.apply(this, shortcut, envVars);
         VulkanPacer.configure(this, imageFs, container, shortcut, nativeView, envVars);
         guestProgramLauncherComponent.setTerminationCallback((status) -> runOnUiThread(this::exit));
+
+        String xinputPrefix = envVars.get("WINEPREFIX");
+        winHandler.setDirectXInputSlots(DirectXInput.configure(this,
+                new File(xinputPrefix.isEmpty() ? imageFs.wineprefix : xinputPrefix),
+                imageFs.getTmpDir(), wineInfo.isArm64EC(), DirectXInput.isEnabled(container, shortcut),
+                gamepadMode, shortcut, envVars));
 
         // Create the pad slots on the UI thread before Wine starts enumerating /dev/input.
         java.util.concurrent.CountDownLatch gamepadsLatch = new java.util.concurrent.CountDownLatch(1);

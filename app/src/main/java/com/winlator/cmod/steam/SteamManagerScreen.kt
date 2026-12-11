@@ -42,6 +42,7 @@ import com.winlator.cmod.ui.theme.WinZMotion
 import com.winlator.cmod.ui.theme.TablerIcons
 import com.winlator.cmod.ui.theme.WinZShapes
 import com.winlator.cmod.ui.theme.controlAccentColor
+import com.winlator.cmod.ui.theme.rememberInitialListFade
 import org.json.JSONObject
 import java.io.File
 
@@ -63,6 +64,9 @@ import java.io.File
     val profile = user.profile
     val owned = user.owned
     val achievementCache = user.achievements
+    val gamesFade = rememberInitialListFade(apps.isNotEmpty())
+    val demosFade = rememberInitialListFade(demosRead?.items.orEmpty().isNotEmpty())
+    val achievementsFade = rememberInitialListFade(achievementCache.isNotEmpty())
     LaunchedEffect(state.signedIn, state.libraryLoading) {
         if (state.signedIn && !state.libraryLoading && !state.gameActive) SteamUserData.refreshProfile(context)
     }
@@ -110,7 +114,7 @@ import java.io.File
                 item { Text(uiStr(R.string.steam_ui_achievements_help), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 3.dp)) }
                 items(achievementCache.keys.toList(), key = { it }) { id ->
                     val list = achievementCache[id].orEmpty()
-                    SteamCard(Modifier.fillMaxWidth(), onClick = { openGame(id) }) {
+                    SteamCard(Modifier.fillMaxWidth().then(achievementsFade), onClick = { openGame(id) }) {
                         SteamRow(TablerIcons.Trophy, apps.find { SteamLibrary.appId(it.shortcutPath) == id }?.name ?: uiStr(R.string.steam_ui_game),
                             uiStr(R.string.steam_ui_ach_count, list.count { it.unlocked }, list.size))
                     }
@@ -123,6 +127,7 @@ import java.io.File
                 !state.restoring && !state.libraryLoading && state.libraryError.isEmpty()
             val filtered = remember(sourceApps, query, currentTab) { sourceApps.filter { it.name.contains(query, true) && (currentTab != 2 || it.containerName == "Steam · Installed") } }
             val visible = remember(filtered, owned, sort) { sortSteamLibrary(filtered, owned, sort) }
+            val catalogFade = if (currentTab == 4) demosFade else gamesFade
             LazyVerticalGrid(if (grid) GridCells.Adaptive(160.dp) else GridCells.Fixed(1), Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 item(key = "account", span = { GridItemSpan(maxLineSpan) }) { SteamAccountCard(profile, state.signedIn, apps.size, installed) }
                 item(key = "controls", span = { GridItemSpan(maxLineSpan) }) {
@@ -142,7 +147,7 @@ import java.io.File
                 items(visible, key = { it.id }) { app ->
                     val id = SteamLibrary.appId(app.shortcutPath)!!
                     val isInstalled = app.containerName == "Steam · Installed"
-                    SteamCard(Modifier.fillMaxWidth(), onClick = { openGame(id) }) {
+                    SteamCard(Modifier.fillMaxWidth().then(catalogFade), onClick = { openGame(id) }) {
                         SteamGameArt(id, isInstalled, Modifier.fillMaxWidth().padding(6.dp).aspectRatio(460f / 215f).clip(WinZShapes.Small))
                         Row(Modifier.fillMaxWidth().padding(start = 10.dp, end = 6.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {

@@ -14,10 +14,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 
 // Entrance animations for content that arrives after the screen is already on display (a list
 // loaded from disk, a catalog fetched from the network). Without them the content "teleports" in.
@@ -64,6 +67,20 @@ fun FadeInOnShow(enabled: Boolean = true, durationMillis: Int = 260, content: @C
     val alpha = remember { Animatable(if (enabled) 0f else 1f) }
     LaunchedEffect(Unit) { if (enabled) alpha.animateTo(1f, tween(durationMillis, easing = FastOutSlowInEasing)) }
     Box(Modifier.graphicsLayer { this.alpha = alpha.value }) { content() }
+}
+
+// Apply the same alpha to every row when data first arrives. Cached lists are visible immediately.
+@Composable
+internal fun rememberInitialListFade(ready: Boolean): Modifier {
+    val latestReady = rememberUpdatedState(ready)
+    val progress = remember { Animatable(if (ready) 1f else 0f) }
+    LaunchedEffect(Unit) {
+        if (progress.value < 1f) {
+            snapshotFlow { latestReady.value }.first { it }
+            progress.animateTo(1f, WinZMotion.enter(WinZMotion.DurationS))
+        }
+    }
+    return Modifier.graphicsLayer { alpha = progress.value }
 }
 
 private val sectionEnter = expandVertically(tween(260, easing = FastOutSlowInEasing)) +

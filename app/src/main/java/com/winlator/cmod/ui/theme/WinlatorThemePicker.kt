@@ -2,6 +2,7 @@ package com.winlator.cmod.ui.theme
 
 import com.winlator.cmod.R
 import com.winlator.cmod.ui.uiStr
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -32,7 +34,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -43,13 +51,42 @@ fun WinlatorThemeChoices(
     onSelected: (WinlatorThemeType) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(9.dp)) {
-        WinlatorThemeType.values().forEach { theme ->
-            ThemeChoiceRow(
-                theme = theme,
-                selected = theme == selected,
-                onClick = { onSelected(theme) }
-            )
+    val pill = rememberSlidingPillState()
+    val themes = WinlatorThemeType.entries
+    val colors = MaterialTheme.colorScheme
+    SlidingPillHost(
+        state = pill,
+        selectedKey = selected,
+        color = colors.primaryContainer.copy(alpha = 0.90f),
+        cornerRadius = 14.dp,
+        borderColor = controlAccentColor(),
+        modifier = modifier.selectableGroup().drawBehind {
+            // Draw row backgrounds below the moving highlight so it also crosses the gaps.
+            val stroke = 1.dp.toPx()
+            val inset = Offset(stroke / 2f, stroke / 2f)
+            for (theme in themes) {
+                val bounds = pill.rectOf(theme) ?: continue
+                val radius = WinZShapes.Medium.topStart.toPx(bounds.size, this)
+                drawRoundRect(colors.surface, bounds.topLeft, bounds.size, CornerRadius(radius))
+                drawRoundRect(
+                    color = colors.outlineVariant,
+                    topLeft = bounds.topLeft + inset,
+                    size = Size(bounds.width - stroke, bounds.height - stroke),
+                    cornerRadius = CornerRadius((radius - stroke / 2f).coerceAtLeast(0f)),
+                    style = Stroke(stroke)
+                )
+            }
+        }
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+            for (theme in themes) {
+                ThemeChoiceRow(
+                    theme = theme,
+                    selected = theme == selected,
+                    modifier = Modifier.slidingPillTarget(pill, theme),
+                    onClick = { onSelected(theme) }
+                )
+            }
         }
     }
 }
@@ -58,24 +95,27 @@ fun WinlatorThemeChoices(
 private fun ThemeChoiceRow(
     theme: WinlatorThemeType,
     selected: Boolean,
+    modifier: Modifier,
     onClick: () -> Unit
 ) {
     val preview = winlatorThemePreview(theme)
     val accent = controlAccentColor()
+    val checkAlpha = animateFloatAsState(
+        targetValue = if (selected) 1f else 0f,
+        animationSpec = WinZMotion.standard(WinZMotion.DurationSelectionTint),
+        label = "themeChoiceCheck"
+    )
     Surface(
+        selected = selected,
         onClick = onClick,
         modifier = Modifier.fillMaxWidth(),
         shape = WinZShapes.Medium,
-        color = if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.90f) else MaterialTheme.colorScheme.surface,
+        color = Color.Transparent,
         contentColor = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
-        border = BorderStroke(
-            1.dp,
-            if (selected) accent else MaterialTheme.colorScheme.outlineVariant
-        ),
         tonalElevation = 0.dp
     ) {
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+            modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             ThemePreview(preview)
@@ -89,9 +129,12 @@ private fun ThemeChoiceRow(
                     else MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            if (selected) {
-                Icon(TablerIcons.Check, contentDescription = null, modifier = Modifier.size(22.dp), tint = accent)
-            }
+            Icon(
+                TablerIcons.Check,
+                contentDescription = null,
+                modifier = Modifier.size(22.dp).graphicsLayer { alpha = checkAlpha.value },
+                tint = accent
+            )
         }
     }
 }

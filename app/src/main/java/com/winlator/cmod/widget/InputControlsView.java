@@ -42,6 +42,7 @@ import androidx.preference.PreferenceManager;
 
 import com.winlator.cmod.R;
 import com.winlator.cmod.inputcontrols.Binding;
+import com.winlator.cmod.inputcontrols.ControlAppearance;
 import com.winlator.cmod.inputcontrols.ControlElement;
 import com.winlator.cmod.inputcontrols.ControlsProfile;
 import com.winlator.cmod.inputcontrols.ExternalController;
@@ -143,6 +144,11 @@ public class InputControlsView extends View {
     private boolean elementGestureActive = false;
     private ControlsProfile profile;
     private float overlayOpacity = DEFAULT_OVERLAY_OPACITY;
+    private boolean appearancePreview;
+    private boolean appearancePreviewPressed;
+    private boolean appearancePreviewProfile;
+    private ControlAppearance.Layer appearanceDraftLayer;
+    private Integer appearanceDraftColor;
     private TouchpadView touchpadView;
     private XServer xServer;
     private final android.util.SparseArray<Bitmap> icons = new android.util.SparseArray<>();
@@ -273,6 +279,40 @@ public class InputControlsView extends View {
         return overlayOpacity;
     }
 
+    public void setAppearancePreview(boolean enabled, boolean pressed, boolean entireProfile, float opacity) {
+        appearancePreview = enabled;
+        appearancePreviewPressed = pressed;
+        appearancePreviewProfile = entireProfile;
+        overlayOpacity = enabled ? opacity : 1f;
+        if (!enabled) {
+            appearanceDraftLayer = null;
+            appearanceDraftColor = null;
+        }
+        invalidate();
+    }
+
+    public boolean isAppearancePreview() {
+        return editMode && appearancePreview;
+    }
+
+    public boolean isAppearancePreviewPressed(ControlElement element) {
+        return isAppearancePreview() && appearancePreviewPressed
+                && (appearancePreviewProfile || element == selectedElement);
+    }
+
+    public void setAppearanceDraft(ControlAppearance.Layer layer, Integer color) {
+        appearanceDraftLayer = layer;
+        appearanceDraftColor = color;
+        invalidate();
+    }
+
+    public Integer getAppearanceDraft(ControlElement element, ControlAppearance.Layer layer, boolean profileScope) {
+        if (!isAppearancePreview() || layer != appearanceDraftLayer || profileScope != appearancePreviewProfile) {
+            return null;
+        }
+        return profileScope || element == selectedElement ? appearanceDraftColor : null;
+    }
+
     public void invalidateElement(Rect rect) {
         if (rect == null) {
             invalidate();
@@ -309,8 +349,12 @@ public class InputControlsView extends View {
         readyToDraw = true;
 
         if (editMode) {
-            drawGrid(canvas);
-            drawCursor(canvas);
+            if (!isAppearancePreview()) {
+                drawGrid(canvas);
+                drawCursor(canvas);
+            } else if (!editorOverlayMode) {
+                canvas.drawColor(canvasColors.background);
+            }
         }
 
         if (stickElement != null) {
@@ -320,14 +364,14 @@ public class InputControlsView extends View {
 
         if (profile != null && showTouchscreenControls && !isFocusedOnStick()) {
             if (!profile.isElementsLoaded()) profile.loadElements(this);
-            if (editMode) drawDynamicZones(canvas);
+            if (editMode && !isAppearancePreview()) drawDynamicZones(canvas);
 
             for (ControlElement element : profile.getElements()) {
                 element.draw(canvas);
             }
         }
 
-        if (editMode) drawGuides(canvas);
+        if (editMode && !isAppearancePreview()) drawGuides(canvas);
 
         super.onDraw(canvas);
     }
@@ -498,6 +542,21 @@ public class InputControlsView extends View {
             profile.addElementAt(index, restored);
             profile.save();
             selectElement(restored);
+            notifyElementsChanged();
+        });
+    }
+
+    public synchronized void recordProfileAppearanceSnapshot() {
+        if (profile == null) return;
+        ControlsProfile edited = profile;
+        ControlAppearance appearance = edited.getAppearance();
+        int symbol = edited.getThemeColor();
+        int fill = edited.getFillColor();
+        setUndo(() -> {
+            edited.setAppearance(appearance);
+            edited.setThemeColor(symbol);
+            edited.setFillColor(fill);
+            edited.save();
             notifyElementsChanged();
         });
     }

@@ -221,6 +221,7 @@ public class InputControlsManager {
             float cursorSpeed = Float.NaN;
             int themeColor = 0;
             int fillColor = 0;
+            ControlAppearance appearance = ControlAppearance.DEFAULT;
 
             reader.beginObject();
             while (reader.hasNext()) {
@@ -241,6 +242,9 @@ public class InputControlsManager {
                 else if (name.equals("fillColor")) {
                     fillColor = reader.nextInt();
                 }
+                else if (name.equals("appearance")) {
+                    appearance = ControlAppearance.read(reader);
+                }
                 else {
                     reader.skipValue();
                 }
@@ -251,6 +255,7 @@ public class InputControlsManager {
             profile.setCursorSpeed(cursorSpeed);
             profile.setThemeColor(themeColor);
             profile.setFillColor(fillColor);
+            profile.setAppearance(appearance);
             return profile;
         }
         catch (IOException e) {

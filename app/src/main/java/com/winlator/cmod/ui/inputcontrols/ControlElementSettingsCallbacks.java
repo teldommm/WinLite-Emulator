@@ -19,8 +19,6 @@ public interface ControlElementSettingsCallbacks {
     // commits and saves.
     void onScalePreview(int percent);
     void onOpacityPreview(int percent);
-    void onColorSelected(int color);
-    void onFillColorSelected(int color);
     void onToggleSwitchChanged(boolean enabled);
     void onMouseMoveModeChanged(boolean enabled);
     void onSwipeableChanged(boolean enabled);

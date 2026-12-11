@@ -14,6 +14,7 @@ import androidx.preference.PreferenceManager;
 import com.winlator.cmod.R;
 import com.winlator.cmod.core.FileUtils;
 import com.winlator.cmod.inputcontrols.Binding;
+import com.winlator.cmod.inputcontrols.ControlAppearance;
 import com.winlator.cmod.inputcontrols.ControlElement;
 import com.winlator.cmod.inputcontrols.ControlsProfile;
 import com.winlator.cmod.inputcontrols.InputControlsManager;
@@ -101,9 +102,6 @@ public final class ControlsEditorController {
         inputControlsView.setProfile(profile);
         container.addView(inputControlsView, 0);
 
-        ArrayList<Integer> schemeColors = new ArrayList<>();
-        for (int color : PALETTE_COLORS) schemeColors.add(color);
-
         // Same list (and order) as the Input Controls screen shows.
         ArrayList<Integer> profileIds = new ArrayList<>();
         ArrayList<String> profileNames = new ArrayList<>();
@@ -122,9 +120,8 @@ public final class ControlsEditorController {
                 profileIds,
                 profileNames,
                 profile.id,
-                schemeColors,
-                profile.getThemeColor(),
-                profile.getFillColor(),
+                PreferenceManager.getDefaultSharedPreferences(activity)
+                        .getFloat("overlay_opacity", InputControlsView.DEFAULT_OVERLAY_OPACITY),
                 new ControlsEditorActions() {
                     @Override
                     public void onAddElement() {
@@ -153,7 +150,7 @@ public final class ControlsEditorController {
                     @Override
                     public void onUndo() {
                         flushPendingTextSave();
-                        inputControlsView.undo();
+                        if (inputControlsView.undo()) overlay.refreshAppearance();
                     }
 
                     @Override
@@ -172,17 +169,20 @@ public final class ControlsEditorController {
                     }
 
                     @Override
-                    public void onSchemeColorSelected(int color) {
-                        ControlsEditorController.this.profile.setThemeColor(color);
-                        ControlsEditorController.this.profile.save();
-                        inputControlsView.invalidate();
-                    }
-
-                    @Override
-                    public void onSchemeFillColorSelected(int color) {
-                        ControlsEditorController.this.profile.setFillColor(color);
-                        ControlsEditorController.this.profile.save();
-                        inputControlsView.invalidate();
+                    public void onAppearanceChanged(boolean entireProfile, ControlAppearance.Layer layer, Integer color) {
+                        flushPendingTextSave();
+                        if (entireProfile) {
+                            inputControlsView.recordProfileAppearanceSnapshot();
+                            ControlsEditorController.this.profile.setAppearanceColor(layer, color);
+                            ControlsEditorController.this.profile.save();
+                            inputControlsView.invalidate();
+                        } else {
+                            ControlElement element = inputControlsView.getSelectedElement();
+                            if (element == null) return;
+                            startEdit(element);
+                            element.setAppearanceColor(layer, color);
+                            commit(element);
+                        }
                     }
                 },
                 createSettingsCallbacks(),
@@ -197,7 +197,7 @@ public final class ControlsEditorController {
             public void onSelectionChanged(ControlElement element) {
                 flushPendingTextSave();
                 overlay.setHasSelection(element != null);
-                if (!overlay.isSettingsOpen()) return;
+                if (!overlay.isElementSettingsOpen()) return;
                 // The panel has no scrim: picking another element re-targets it, tapping empty
                 // canvas (nothing selected) closes it.
                 if (element != null) {
@@ -254,7 +254,7 @@ public final class ControlsEditorController {
 
     public void closeSettings() {
         flushPendingTextSave();
-        if (overlay != null) overlay.hideSettings();
+        if (overlay != null) overlay.navigateBack();
     }
 
     /** Takes the canvas, toolbar and panel out of the container and disposes their Compose state. */
@@ -304,7 +304,7 @@ public final class ControlsEditorController {
         pendingIconElement = null;
         profile = next;
         inputControlsView.setProfile(profile);
-        overlay.setProfile(profile.id, profile.getThemeColor(), profile.getFillColor());
+        overlay.setProfile(profile.id);
         inputControlsView.invalidate();
     }
 
@@ -426,24 +426,6 @@ public final class ControlsEditorController {
                 if (e == null) return;
                 startEdit(e);
                 e.setOpacity(percent / 100f);
-                commit(e);
-            }
-
-            @Override
-            public void onColorSelected(int color) {
-                ControlElement e = target();
-                if (e == null) return;
-                startEdit(e);
-                e.setCustomColor(color);
-                commit(e);
-            }
-
-            @Override
-            public void onFillColorSelected(int color) {
-                ControlElement e = target();
-                if (e == null) return;
-                startEdit(e);
-                e.setCustomFillColor(color);
                 commit(e);
             }
 
@@ -636,9 +618,6 @@ public final class ControlsEditorController {
         boolean showDynamicStick = type == ControlElement.Type.STICK;
         boolean swipeableBlocked = type == ControlElement.Type.BUTTON && (element.isToggleSwitch() || element.isMouseMoveMode());
 
-        ArrayList<Integer> colorList = new ArrayList<>();
-        for (int color : PALETTE_COLORS) colorList.add(color);
-
         String text = element.getText();
 
         return new ControlElementSettingsModel(
@@ -658,9 +637,6 @@ public final class ControlsEditorController {
                 8,
                 Math.round(element.getScale() * 100),
                 Math.round(element.getOpacity() * 100),
-                colorList,
-                element.getCustomColor(),
-                element.getCustomFillColor(),
                 showToggleSwitch,
                 element.isToggleSwitch(),
                 showMouseMoveMode,
@@ -844,17 +820,6 @@ public final class ControlsEditorController {
 
         return icons;
     }
-
-    private static final int[] PALETTE_COLORS = {
-        0, 0xffffffff, 0xffdddddd, 0xffaaaaaa, 0xff777777, 0xff444444, 0xff222222, 0xff000000,
-        0xffff3b30, 0xffff6961, 0xffff453a, 0xffcc0000, 0xff800000, 0xff4d0000, 0xffff8080, 0xffffb3b3,
-        0xffff9500, 0xffff6000, 0xfffe9f0d, 0xffffcc00, 0xffffd60a, 0xffffea00, 0xffffb347, 0xffffdca5,
-        0xff34c759, 0xff30d158, 0xff4cd964, 0xff00b050, 0xff2e8b57, 0xff006400, 0xffa8e6cf, 0xffd4edda,
-        0xff5ac8fa, 0xff32ade6, 0xff00b4d8, 0xff0096c7, 0xff00758a, 0xff004c5a, 0xffb2ebf2, 0xffe0f7fa,
-        0xff007aff, 0xff0a84ff, 0xff2184ff, 0xff1a56db, 0xff003f8f, 0xff001a66, 0xffbed6f8, 0xffdce9ff,
-        0xffaf52de, 0xffbf5af2, 0xff9b59b6, 0xff6e3fa3, 0xff4a0e8f, 0xff2d0066, 0xffd7b4f3, 0xffede0f8,
-        0xffff2d92, 0xffff375f, 0xffff6ab0, 0xffe91e8c, 0xffad1457, 0xff6a0032, 0xffffb3d9, 0xffffdcef,
-    };
 
     private Bitmap loadAndScaleBitmap(String path) {
         final int MAX_DIM = 256;

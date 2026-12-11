@@ -1,6 +1,8 @@
 package com.winlator.cmod.ui.inputcontrols
 
 import com.winlator.cmod.R
+import com.winlator.cmod.inputcontrols.ControlAppearance.Layer
+import com.winlator.cmod.inputcontrols.ControlElement
 import com.winlator.cmod.ui.uiStr
 import com.winlator.cmod.ui.theme.WinZMotion
 import android.animation.ObjectAnimator
@@ -36,8 +38,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
@@ -71,8 +72,7 @@ interface ControlsEditorActions {
     fun onUndo()
     // The Activity builds the settings model for the selected element and calls showSettings().
     fun onOpenSettings()
-    fun onSchemeColorSelected(color: Int)
-    fun onSchemeFillColorSelected(color: Int)
+    fun onAppearanceChanged(entireProfile: Boolean, layer: Layer, color: Int?)
     // Switch the editor to another profile (chosen from the toolbar's profile menu).
     fun onSelectProfile(profileId: Int)
 }
@@ -94,9 +94,7 @@ class ControlsEditorOverlay(
     private val profileIds: List<Int>,
     private val profileNames: List<String>,
     currentProfileId: Int,
-    private val schemeColors: List<Int>,
-    schemeColor: Int,
-    schemeFillColor: Int,
+    private val playOpacity: Float,
     private val actions: ControlsEditorActions,
     private val settingsCallbacks: ControlElementSettingsCallbacks,
     // Shows a Done button at the end of the toolbar when the host supplies an exit action.
@@ -110,8 +108,12 @@ class ControlsEditorOverlay(
     private val profileMenuOpen = mutableStateOf(false)
     private val hasSelection = mutableStateOf(false)
     private val undoAvailable = mutableStateOf(false)
-    private val schemeColorState = mutableIntStateOf(schemeColor)
-    private val schemeFillColorState = mutableIntStateOf(schemeFillColor)
+    private enum class Pane { ELEMENT, PROFILE_APPEARANCE, ELEMENT_APPEARANCE }
+    private val pane = mutableStateOf(Pane.ELEMENT)
+    private val appearanceLayer = mutableStateOf<Layer?>(null)
+    private val previewPressed = mutableStateOf(false)
+    private val selectionRevision = mutableIntStateOf(0)
+    private val appearanceRevision = mutableIntStateOf(0)
     private val panelOpen = mutableStateOf(false)
     // Last model shown, kept while the panel animates out.
     private val panelModel = mutableStateOf<ControlElementSettingsModel?>(null)
@@ -158,23 +160,17 @@ class ControlsEditorOverlay(
                         },
                         hasSelection = hasSelection.value,
                         undoAvailable = undoAvailable.value,
-                        settingsOpen = panelOpen.value,
-                        schemeColors = schemeColors,
-                        schemeColor = schemeColorState.intValue,
-                        schemeFillColor = schemeFillColorState.intValue,
+                        settingsOpen = isElementSettingsOpen(),
+                        appearanceOpen = panelOpen.value && pane.value == Pane.PROFILE_APPEARANCE,
                         onDragEvent = this@ControlsEditorOverlay::handleToolbarDrag,
                         onAdd = actions::onAddElement,
                         onRemove = actions::onRemoveElement,
                         onDuplicate = actions::onDuplicateElement,
                         onUndo = actions::onUndo,
-                        onSettings = { if (panelOpen.value) closeSettings() else actions.onOpenSettings() },
-                        onSchemeColor = { color ->
-                            schemeColorState.intValue = color
-                            actions.onSchemeColorSelected(color)
-                        },
-                        onSchemeFillColor = { color ->
-                            schemeFillColorState.intValue = color
-                            actions.onSchemeFillColorSelected(color)
+                        onSettings = { if (isElementSettingsOpen()) closeSettings() else actions.onOpenSettings() },
+                        onAppearance = {
+                            if (panelOpen.value && pane.value == Pane.PROFILE_APPEARANCE) closeSettings()
+                            else showAppearance(Pane.PROFILE_APPEARANCE)
                         },
                         onDone = onExit?.let { exit -> { exit.run() } }
                     )
@@ -197,16 +193,53 @@ class ControlsEditorOverlay(
                         enter = WinZMotion.dialogCardEnter(initialScale = 0.96f),
                         exit = WinZMotion.dialogCardExit(targetScale = 0.96f)
                     ) {
-                        val model = panelModel.value
-                        if (model != null) {
-                            FloatingSurface {
-                                Column(
-                                    Modifier
-                                        .width(340.dp)
-                                        .heightIn(max = maxHeight)
-                                        .padding(start = 16.dp, end = 10.dp, top = 10.dp, bottom = 12.dp)
-                                ) {
-                                    ControlElementSettingsPanelContent(model, settingsCallbacks, onClose = this@ControlsEditorOverlay::closeSettings)
+                        FloatingSurface {
+                            Column(
+                                Modifier
+                                    .width(340.dp)
+                                    .heightIn(max = maxHeight)
+                                    .padding(start = 16.dp, end = 10.dp, top = 10.dp, bottom = 12.dp)
+                            ) {
+                                when (pane.value) {
+                                    Pane.ELEMENT -> panelModel.value?.let { model ->
+                                        ControlElementSettingsPanelContent(
+                                            model, settingsCallbacks,
+                                            onClose = this@ControlsEditorOverlay::closeSettings,
+                                            onAppearance = { showAppearance(Pane.ELEMENT_APPEARANCE) }
+                                        )
+                                    }
+                                    Pane.PROFILE_APPEARANCE, Pane.ELEMENT_APPEARANCE -> {
+                                        val entireProfile = pane.value == Pane.PROFILE_APPEARANCE
+                                        val revision = if (entireProfile) 0 else selectionRevision.intValue
+                                        key(pane.value, revision, appearanceRevision.intValue) {
+                                            val layer = appearanceLayer.value
+                                            val element = if (entireProfile) null else canvas.selectedElement
+                                            AppearancePanelContent(
+                                                entireProfile = entireProfile,
+                                                showStick = entireProfile || element?.type == ControlElement.Type.STICK,
+                                                showSymbol = entireProfile || element?.type != ControlElement.Type.STICK,
+                                                layer = layer,
+                                                pressed = previewPressed.value,
+                                                playOpacity = playOpacity,
+                                                getColor = { appearanceColor(element, it) },
+                                                hasOverride = { hasAppearanceOverride(element, it) },
+                                                onEditLayer = { setAppearanceLayer(it) },
+                                                onPressed = {
+                                                    previewPressed.value = it
+                                                    updateAppearancePreview()
+                                                },
+                                                onPreviewColor = { color -> canvas.setAppearanceDraft(layer, color) },
+                                                onApplyColor = { color ->
+                                                    if (layer != null) {
+                                                        actions.onAppearanceChanged(entireProfile, layer, color)
+                                                        setAppearanceLayer(null)
+                                                    }
+                                                },
+                                                onBack = this@ControlsEditorOverlay::navigateBack,
+                                                onClose = this@ControlsEditorOverlay::closeSettings
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -229,17 +262,64 @@ class ControlsEditorOverlay(
     // ---------- Java-facing API ----------
 
     // After the Activity has switched profiles.
-    fun setProfile(profileId: Int, schemeColor: Int, schemeFillColor: Int) {
+    fun setProfile(profileId: Int) {
         currentProfileIdState.intValue = profileId
-        schemeColorState.intValue = schemeColor
-        schemeFillColorState.intValue = schemeFillColor
         hasSelection.value = false
         undoAvailable.value = false
-        panelOpen.value = false
+        hideSettings()
     }
 
     fun setHasSelection(value: Boolean) {
         hasSelection.value = value
+        selectionRevision.intValue++
+        if (pane.value == Pane.ELEMENT_APPEARANCE) setAppearanceLayer(null)
+    }
+
+    fun refreshAppearance() {
+        if (pane.value != Pane.ELEMENT) {
+            canvas.setAppearanceDraft(null, null)
+            appearanceRevision.intValue++
+        }
+    }
+
+    private fun showAppearance(target: Pane) {
+        pane.value = target
+        previewPressed.value = false
+        panelOpen.value = true
+        setAppearanceLayer(null)
+        positionPanel(animate = false)
+    }
+
+    private fun setAppearanceLayer(layer: Layer?) {
+        canvas.setAppearanceDraft(null, null)
+        appearanceLayer.value = layer
+        if (layer != null) previewPressed.value = layer.usesPressedPreview()
+        updateAppearancePreview()
+    }
+
+    private fun updateAppearancePreview() {
+        canvas.setAppearancePreview(
+            panelOpen.value && pane.value != Pane.ELEMENT,
+            previewPressed.value,
+            pane.value == Pane.PROFILE_APPEARANCE,
+            playOpacity
+        )
+    }
+
+    private fun appearanceColor(element: ControlElement?, layer: Layer): Int {
+        if (element != null) return element.getEditorAppearanceColor(layer)
+        val profile = canvas.profile
+        val appearance = profile?.appearance
+        val fallbackLayer = layer.idleLayer()
+        return appearance?.getColor(layer) ?: appearance?.getColor(fallbackLayer)
+            ?: ControlElement.defaultAppearanceColor(layer, profile?.themeColor ?: 0, profile?.fillColor ?: 0)
+    }
+
+    private fun hasAppearanceOverride(element: ControlElement?, layer: Layer): Boolean {
+        if (element == null) return canvas.profile?.hasAppearanceOverride(layer) == true
+        return element.appearance.getColor(layer) != null ||
+            (layer == Layer.FILL && element.customFillColor != 0) ||
+            (layer == Layer.SYMBOL && element.customColor != 0)
     }
 
     fun setUndoAvailable(value: Boolean) {
@@ -247,6 +327,19 @@ class ControlsEditorOverlay(
     }
 
     fun isSettingsOpen(): Boolean = panelOpen.value
+
+    fun isElementSettingsOpen(): Boolean = isSettingsOpen() && pane.value != Pane.PROFILE_APPEARANCE
+
+    fun navigateBack() {
+        when {
+            appearanceLayer.value != null -> setAppearanceLayer(null)
+            pane.value == Pane.ELEMENT_APPEARANCE -> {
+                pane.value = Pane.ELEMENT
+                updateAppearancePreview()
+            }
+            else -> closeSettings()
+        }
+    }
 
     // Editor closed: stop the animators, dispose both compositions and take the views out of
     // the container (the container may outlive the editor, e.g. the game's root layout).
@@ -279,8 +372,11 @@ class ControlsEditorOverlay(
         }
 
     fun showSettings(model: ControlElementSettingsModel) {
+        pane.value = Pane.ELEMENT
+        appearanceLayer.value = null
         panelModel.value = model
         panelOpen.value = true
+        updateAppearancePreview()
         positionPanel(animate = false)
     }
 
@@ -291,6 +387,8 @@ class ControlsEditorOverlay(
 
     fun hideSettings() {
         panelOpen.value = false
+        appearanceLayer.value = null
+        updateAppearancePreview()
     }
 
     // Something on the canvas moved (drag settled, add/duplicate/undo): re-check whether the
@@ -420,17 +518,14 @@ private fun EditorToolbar(
     hasSelection: Boolean,
     undoAvailable: Boolean,
     settingsOpen: Boolean,
-    schemeColors: List<Int>,
-    schemeColor: Int,
-    schemeFillColor: Int,
+    appearanceOpen: Boolean,
     onDragEvent: (MotionEvent) -> Boolean,
     onAdd: () -> Unit,
     onRemove: () -> Unit,
     onDuplicate: () -> Unit,
     onUndo: () -> Unit,
     onSettings: () -> Unit,
-    onSchemeColor: (Int) -> Unit,
-    onSchemeFillColor: (Int) -> Unit,
+    onAppearance: () -> Unit,
     onDone: (() -> Unit)?
 ) {
     val colors = MaterialTheme.colorScheme
@@ -489,25 +584,8 @@ private fun EditorToolbar(
             ToolbarDivider()
             ToolbarButton(TablerIcons.Adjustments, uiStr(R.string.ui_element_settings_2), iconSize = 21.dp, enabled = hasSelection || settingsOpen, active = settingsOpen, onClick = onSettings)
 
-            var schemeOpen by remember { mutableStateOf(false) }
-            Box {
-                ToolbarButton(TablerIcons.Palette, uiStr(R.string.ui_scheme_color), iconSize = 20.dp, active = schemeOpen) { schemeOpen = true }
-                SidebarMenu(expanded = schemeOpen, onDismissRequest = { schemeOpen = false }) {
-                    Column(Modifier.width(290.dp).padding(horizontal = 12.dp, vertical = 6.dp)) {
-                        Text(
-                            uiStr(R.string.ui_profile_colors),
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.SemiBold,
-                            color = colors.onSurface
-                        )
-                        Spacer(Modifier.height(10.dp))
-                        ControlColorsPicker(
-                            schemeColors, schemeColor, schemeFillColor, uiStr(R.string.ui_default),
-                            onSchemeColor, onSchemeFillColor
-                        )
-                    }
-                }
-            }
+            ToolbarButton(TablerIcons.Palette, uiStr(R.string.ui_profile_appearance), iconSize = 20.dp,
+                active = appearanceOpen, onClick = onAppearance)
 
             if (onDone != null) {
                 ToolbarDivider()

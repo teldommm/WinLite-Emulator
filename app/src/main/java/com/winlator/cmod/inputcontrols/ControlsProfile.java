@@ -27,6 +27,7 @@ public class ControlsProfile implements Comparable<ControlsProfile> {
     private float cursorSpeed = 1.0f;
     private int themeColor = 0;
     private int fillColor = 0;
+    private ControlAppearance appearance = ControlAppearance.DEFAULT;
     private final ArrayList<ControlElement> elements = new ArrayList<>();
     private final ArrayList<ExternalController> controllers = new ArrayList<>();
     private final List<ControlElement> immutableElements = Collections.unmodifiableList(elements);
@@ -79,6 +80,26 @@ public class ControlsProfile implements Comparable<ControlsProfile> {
 
     public void setFillColor(int color) {
         fillColor = color;
+    }
+
+    public ControlAppearance getAppearance() {
+        return appearance;
+    }
+
+    public void setAppearance(ControlAppearance appearance) {
+        this.appearance = appearance;
+    }
+
+    public boolean hasAppearanceOverride(ControlAppearance.Layer layer) {
+        return appearance.getColor(layer) != null
+                || (layer == ControlAppearance.Layer.FILL && fillColor != 0)
+                || (layer == ControlAppearance.Layer.SYMBOL && themeColor != 0);
+    }
+
+    public void setAppearanceColor(ControlAppearance.Layer layer, Integer color) {
+        appearance = appearance.withColor(layer, color);
+        if (color == null && layer == ControlAppearance.Layer.FILL) fillColor = 0;
+        if (color == null && layer == ControlAppearance.Layer.SYMBOL) themeColor = 0;
     }
 
     public boolean isVirtualGamepad() {
@@ -158,6 +179,7 @@ public class ControlsProfile implements Comparable<ControlsProfile> {
             data.put("cursorSpeed", Float.valueOf(cursorSpeed));
             if (themeColor != 0) data.put("themeColor", themeColor);
             if (fillColor != 0) data.put("fillColor", fillColor);
+            appearance.writeTo(data);
 
             JSONArray elementsJSONArray = new JSONArray();
             if (!elementsLoaded && file.isFile()) {
@@ -286,8 +308,9 @@ public class ControlsProfile implements Comparable<ControlsProfile> {
 
         try {
             JSONObject profileJSONObject = new JSONObject(FileUtils.readString(file));
-            if (profileJSONObject.has("themeColor")) themeColor = profileJSONObject.getInt("themeColor");
+            themeColor = profileJSONObject.optInt("themeColor", 0);
             fillColor = profileJSONObject.optInt("fillColor", 0);
+            appearance = ControlAppearance.fromJson(profileJSONObject.optJSONObject("appearance"));
             JSONArray elementsJSONArray = profileJSONObject.getJSONArray("elements");
             for (int i = 0; i < elementsJSONArray.length(); i++) {
                 JSONObject elementJSONObject = elementsJSONArray.getJSONObject(i);
@@ -330,6 +353,7 @@ public class ControlsProfile implements Comparable<ControlsProfile> {
             if (elementJSONObject.has("opacity")) element.setOpacity((float)elementJSONObject.getDouble("opacity"));
             if (elementJSONObject.has("customColor")) element.setCustomColor(elementJSONObject.getInt("customColor"));
             element.setCustomFillColor(elementJSONObject.optInt("fillColor", 0));
+            element.setAppearance(ControlAppearance.fromJson(elementJSONObject.optJSONObject("appearance")));
             if (elementJSONObject.has("mouseMoveMode")) element.setMouseMoveMode(elementJSONObject.getBoolean("mouseMoveMode"));
             element.setTouchThrough(elementJSONObject.optBoolean("touchThrough", false));
             // Older profiles could store both flags. Keep Touch Through where it already took precedence.

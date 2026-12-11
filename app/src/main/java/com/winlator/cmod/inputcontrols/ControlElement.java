@@ -15,6 +15,7 @@ import android.view.MotionEvent;
 
 import androidx.core.graphics.ColorUtils;
 
+import com.winlator.cmod.inputcontrols.ControlAppearance.Layer;
 import com.winlator.cmod.core.CubicBezierInterpolator;
 import com.winlator.cmod.math.Mathf;
 import com.winlator.cmod.math.MotionAccumulator;
@@ -89,6 +90,7 @@ public class ControlElement {
     private boolean touchThrough;
     private float opacity = 1.0f;
     private int customFillColor = 0;
+    private ControlAppearance appearance = ControlAppearance.DEFAULT;
     private int customColor = 0; 
     private ColorFilter themeColorFilter = null;
     private int themeColorFilterColor = 1; 
@@ -696,7 +698,8 @@ public class ControlElement {
 
     private float getEffectiveOpacity() {
         float combined = opacity * inputControlsView.getOverlayOpacity();
-        return inputControlsView.isEditMode() ? Math.max(0.35f, combined) : combined;
+        return inputControlsView.isEditMode() && !inputControlsView.isAppearancePreview()
+                ? Math.max(0.35f, combined) : combined;
     }
 
     
@@ -732,17 +735,91 @@ public class ControlElement {
     private static final float STICK_THUMB_RADIUS_RATIO = 0.54f;
     private static final Typeface LABEL_TYPEFACE = Typeface.create("sans-serif", Typeface.BOLD);
 
-    private int getThemeColor() {
-        if (customColor != 0) return customColor;
-        ControlsProfile profile = inputControlsView.getProfile();
-        int schemeColor = profile != null ? profile.getThemeColor() : 0;
-        return schemeColor != 0 ? schemeColor : DEFAULT_ACCENT;
+    public ControlAppearance getAppearance() {
+        return appearance;
     }
 
-    private int getFillColor() {
+    public void setAppearance(ControlAppearance appearance) {
+        this.appearance = appearance;
+    }
+
+    public void setAppearanceColor(Layer layer, Integer color) {
+        appearance = appearance.withColor(layer, color);
+        if (color == null && layer == Layer.SYMBOL) customColor = 0;
+        if (color == null && layer == Layer.FILL) customFillColor = 0;
+    }
+
+    private Integer resolveAppearanceColor(Layer layer, boolean preview) {
+        Integer color = findAppearanceOverride(layer, preview);
+        Layer idle = layer.idleLayer();
+        return color == null && idle != layer ? findAppearanceOverride(idle, preview) : color;
+    }
+
+    private Integer findAppearanceOverride(Layer layer, boolean preview) {
+        if (preview) {
+            Integer draft = inputControlsView.getAppearanceDraft(this, layer, false);
+            if (draft != null) return draft;
+        }
+        Integer color = appearance.getColor(layer);
+        if (color != null) return color;
+        if ((layer == Layer.SYMBOL && customColor != 0) || (layer == Layer.FILL && customFillColor != 0)) {
+            return null;
+        }
+        if (preview) {
+            Integer draft = inputControlsView.getAppearanceDraft(this, layer, true);
+            if (draft != null) return draft;
+        }
+        ControlsProfile profile = inputControlsView.getProfile();
+        return profile != null ? profile.getAppearance().getColor(layer) : null;
+    }
+
+    private int legacySymbolColor() {
+        if (customColor != 0) return customColor;
+        ControlsProfile profile = inputControlsView.getProfile();
+        int color = profile != null ? profile.getThemeColor() : 0;
+        return color != 0 ? color : DEFAULT_ACCENT;
+    }
+
+    private int legacyFillColor() {
         if (customFillColor != 0) return customFillColor;
         ControlsProfile profile = inputControlsView.getProfile();
         return profile != null ? profile.getFillColor() : 0;
+    }
+
+    private static int withRawAlpha(int color, int alpha) {
+        return (color & 0x00ffffff) | (alpha << 24);
+    }
+
+    public static int defaultAppearanceColor(Layer layer, int symbol, int fill) {
+        int accent = symbol != 0 ? symbol : DEFAULT_ACCENT;
+        return switch (layer) {
+            case FILL -> withRawAlpha(fill != 0 ? fill : DARK_SURFACE, SOFT_SURFACE_ALPHA);
+            case SYMBOL, PRESSED_SYMBOL -> accent;
+            case OUTLINE -> withRawAlpha(tintSurface(SOFT_OUTLINE, accent, fill, 0.55f), SOFT_OUTLINE_ALPHA);
+            case PRESSED_FILL -> withRawAlpha(tintSurface(PRESSED_SURFACE, accent, fill, 0.35f), SOFT_PRESSED_SURFACE_ALPHA);
+            case PRESSED_OUTLINE -> withRawAlpha(tintSurface(SOFT_OUTLINE, accent, fill, 0.55f), SOFT_PRESSED_OUTLINE_ALPHA);
+            case STICK_CAP, HELD_STICK_CAP -> withRawAlpha(tintSurface(0xffffffff, accent, 0.35f), STICK_THUMB_ALPHA);
+            case STICK_CAP_OUTLINE, HELD_STICK_CAP_OUTLINE ->
+                    withRawAlpha(tintSurface(STICK_THUMB_OUTLINE, accent, 0.55f), STICK_THUMB_OUTLINE_ALPHA);
+        };
+    }
+
+    public int getEditorAppearanceColor(Layer layer) {
+        Integer color = resolveAppearanceColor(layer, false);
+        if (color != null) return color;
+        if (layer.idleLayer() == Layer.SYMBOL) {
+            if (type == Type.TRACKPAD) return withRawAlpha(legacySymbolColor(), 140);
+            if (type == Type.BUTTON && (iconId > 0 || customIconPath != null)) {
+                return withRawAlpha(legacySymbolColor(), 230);
+            }
+        }
+        if (layer == Layer.PRESSED_FILL && type == Type.STICK) layer = Layer.FILL;
+        return defaultAppearanceColor(layer, legacySymbolColor(), legacyFillColor());
+    }
+
+    private int renderedSymbol(boolean active) {
+        Integer color = resolveAppearanceColor(active ? Layer.PRESSED_SYMBOL : Layer.SYMBOL, true);
+        return color != null ? color : legacySymbolColor();
     }
 
     private static int tintSurface(int base, int accent, float strength) {
@@ -752,7 +829,9 @@ public class ControlElement {
     }
 
     private boolean isVisuallyPressed() {
-        return selected || currentPointerId != -1;
+        return inputControlsView.isAppearancePreview()
+                ? inputControlsView.isAppearancePreviewPressed(this)
+                : selected || currentPointerId != -1;
     }
 
     private Rect expandedBounds(Rect rect, int padding) {
@@ -798,6 +877,8 @@ public class ControlElement {
     }
 
     private int getSurfaceFill(int accent, int fillColor, boolean active) {
+        Integer fill = resolveAppearanceColor(active ? Layer.PRESSED_FILL : Layer.FILL, true);
+        if (fill != null) return withAlpha(fill, fill >>> 24);
         if (active && type != Type.STICK) {
             return withAlpha(tintSurface(PRESSED_SURFACE, accent, fillColor, 0.35f), SOFT_PRESSED_SURFACE_ALPHA);
         }
@@ -810,23 +891,32 @@ public class ControlElement {
     }
 
     private int getSurfaceOutline(int accent, int fillColor, boolean active) {
+        Integer outline = resolveAppearanceColor(active ? Layer.PRESSED_OUTLINE : Layer.OUTLINE, true);
+        if (outline != null) return withAlpha(outline, outline >>> 24);
         int alpha = active ? SOFT_PRESSED_OUTLINE_ALPHA : SOFT_OUTLINE_ALPHA;
         return withAlpha(tintSurface(SOFT_OUTLINE, accent, fillColor, 0.55f), alpha);
     }
 
     private void drawPressedHalo(Canvas canvas, Paint paint, float radius, int accent, int fillColor, boolean active) {
-        if (!active || type == Type.STICK || currentPointerId == -1 || inputControlsView.isEditMode()) return;
+        boolean previewPressed = inputControlsView.isAppearancePreviewPressed(this);
+        if (!active || type == Type.STICK
+                || (!previewPressed && (currentPointerId == -1 || inputControlsView.isEditMode()))) return;
 
         float sigma = inputControlsView.getSnappingSize() * PRESSED_HALO_SIGMA_RATIO;
-        int color = withAlpha(tintSurface(PRESSED_HALO, accent, fillColor, 0.55f), SOFT_PRESSED_HALO_ALPHA);
+        Integer outline = resolveAppearanceColor(Layer.PRESSED_OUTLINE, true);
+        int color = outline == null
+                ? withAlpha(tintSurface(PRESSED_HALO, accent, fillColor, 0.55f), SOFT_PRESSED_HALO_ALPHA)
+                : withAlpha(outline, (outline >>> 24) * SOFT_PRESSED_HALO_ALPHA / 100);
         ButtonEdgeGradient.drawPressedHalo(canvas, paint, surfaceBounds, radius, sigma, color);
     }
 
     private void drawSurfaceHighlight(Canvas canvas, Paint paint, float radius, int accent, int fillColor,
                                       boolean active) {
         int pressedAlpha = type == Type.STICK ? STICK_HELD_BASE_HIGHLIGHT_ALPHA : PRESSED_INNER_HIGHLIGHT_ALPHA;
-        int color = withAlpha(tintSurface(INNER_HIGHLIGHT, accent, fillColor, 0.55f),
-                active ? pressedAlpha : INNER_HIGHLIGHT_ALPHA);
+        int highlightAlpha = active ? pressedAlpha : INNER_HIGHLIGHT_ALPHA;
+        Integer outline = resolveAppearanceColor(active ? Layer.PRESSED_OUTLINE : Layer.OUTLINE, true);
+        int color = outline == null ? withAlpha(tintSurface(INNER_HIGHLIGHT, accent, fillColor, 0.55f), highlightAlpha)
+                : withAlpha(outline, (outline >>> 24) * highlightAlpha / 100);
         ButtonEdgeGradient.drawInnerHighlight(canvas, paint, surfaceBounds, radius, color);
     }
 
@@ -891,7 +981,8 @@ public class ControlElement {
         float halfSize = size * 0.5f;
         drawSurfaceRoundRect(canvas, cx - halfSize, cy - halfSize, cx + halfSize, cy + halfSize,
                 size * 0.28f, accent, fillColor, active);
-        drawTriangle(canvas, cx, cy, size * 0.22f, direction, withAlpha(accent, accent >>> 24));
+        int symbol = renderedSymbol(active);
+        drawTriangle(canvas, cx, cy, size * 0.22f, direction, withAlpha(symbol, symbol >>> 24));
     }
 
     private void drawMouseGlyph(Canvas canvas, float cx, float cy, float size, int color) {
@@ -910,8 +1001,8 @@ public class ControlElement {
         Rect boundingBox = getBoundingBox();
         float strokeWidth = Math.max(1f, snappingSize * 0.16f * scale);
         boolean active = isVisuallyPressed();
-        int accent = getThemeColor();
-        int fillColor = getFillColor();
+        int accent = legacySymbolColor();
+        int fillColor = legacyFillColor();
 
         switch (type) {
             case BUTTON: {
@@ -941,10 +1032,11 @@ public class ControlElement {
                 }
 
                 if (iconId > 0 || customIconPath != null) {
-                    drawIcon(canvas, cx, cy, w, h, iconId, accent);
+                    drawIcon(canvas, cx, cy, w, h, iconId, active);
                 }
                 else {
-                    drawCenteredText(canvas, getDisplayText(), cx, cy, w * 0.55f, snappingSize * 2.1f * scale, accent);
+                    drawCenteredText(canvas, getDisplayText(), cx, cy, w * 0.55f, snappingSize * 2.1f * scale,
+                            renderedSymbol(active));
                 }
                 break;
             }
@@ -956,8 +1048,9 @@ public class ControlElement {
                 float base = Math.min(boundingBox.width(), boundingBox.height());
                 float piece = base * 0.30f;
                 float dist = piece * 1.15f;
-                boolean editorSelected = selected && inputControlsView.isEditMode();
-                drawDPadPiece(canvas, cx, cy - dist, piece, 0, accent, fillColor, editorSelected || (states.length > 0 && states[0]));
+                boolean editorSelected = selected && inputControlsView.isEditMode() && !inputControlsView.isAppearancePreview();
+                boolean previewPressed = inputControlsView.isAppearancePreviewPressed(this);
+                drawDPadPiece(canvas, cx, cy - dist, piece, 0, accent, fillColor, previewPressed || editorSelected || (states.length > 0 && states[0]));
                 drawDPadPiece(canvas, cx + dist, cy, piece, 1, accent, fillColor, editorSelected || (states.length > 1 && states[1]));
                 drawDPadPiece(canvas, cx, cy + dist, piece, 2, accent, fillColor, editorSelected || (states.length > 2 && states[2]));
                 drawDPadPiece(canvas, cx - dist, cy, piece, 3, accent, fillColor, editorSelected || (states.length > 3 && states[3]));
@@ -995,7 +1088,7 @@ public class ControlElement {
                                 setupPaint(paint, Paint.Style.FILL, getSurfaceFill(accent, fillColor, true), 0);
                                 canvas.drawRect(startX, boundingBox.top, startX + elementSize, boundingBox.bottom, paint);
                             }
-                            drawCenteredText(canvas, text, startX + elementSize * 0.5f, y, elementSize - strokeWidth * 2, minTextSize, accent);
+                            drawCenteredText(canvas, text, startX + elementSize * 0.5f, y, elementSize - strokeWidth * 2, minTextSize, renderedSymbol(active || segmentPressed));
                         }
                         startX += elementSize;
                     }
@@ -1010,7 +1103,7 @@ public class ControlElement {
                                 setupPaint(paint, Paint.Style.FILL, getSurfaceFill(accent, fillColor, true), 0);
                                 canvas.drawRect(boundingBox.left, startY, boundingBox.right, startY + elementSize, paint);
                             }
-                            drawCenteredText(canvas, text, x, startY + elementSize * 0.5f, boundingBox.width() - strokeWidth * 2, minTextSize, accent);
+                            drawCenteredText(canvas, text, x, startY + elementSize * 0.5f, boundingBox.width() - strokeWidth * 2, minTextSize, renderedSymbol(active || segmentPressed));
                         }
                         startY += elementSize;
                     }
@@ -1029,22 +1122,25 @@ public class ControlElement {
 
                 // A held stick uses the current touch position. At rest the thumb follows the base.
                 boolean held = currentPointerId != -1 && currentPosition != null;
-                float thumbstickX = held ? currentPosition.x : cx;
-                float thumbstickY = held ? currentPosition.y : cy;
-
-                setupPaint(paint, Paint.Style.FILL,
-                        withAlpha(tintSurface(0xffffffff, accent, 0.35f), STICK_THUMB_ALPHA), 0);
+                boolean previewHeld = inputControlsView.isAppearancePreviewPressed(this);
+                float thumbstickX = held ? currentPosition.x : cx + (previewHeld ? outer * 0.42f : 0);
+                float thumbstickY = held ? currentPosition.y : cy - (previewHeld ? outer * 0.32f : 0);
+                boolean capActive = held || previewHeld;
+                Integer cap = resolveAppearanceColor(capActive ? Layer.HELD_STICK_CAP : Layer.STICK_CAP, true);
+                int capColor = cap != null ? cap : defaultAppearanceColor(Layer.STICK_CAP, accent, fillColor);
+                setupPaint(paint, Paint.Style.FILL, withAlpha(capColor, capColor >>> 24), 0);
                 canvas.drawCircle(thumbstickX, thumbstickY, thumbRadius, paint);
-                if (held) {
+                if (capActive) {
                     surfaceBounds.set(thumbstickX - thumbRadius, thumbstickY - thumbRadius,
                             thumbstickX + thumbRadius, thumbstickY + thumbRadius);
-                    int highlight = withAlpha(tintSurface(INNER_HIGHLIGHT, accent, 0.35f),
-                            STICK_HELD_THUMB_HIGHLIGHT_ALPHA);
+                    int highlight = cap == null
+                            ? withAlpha(tintSurface(INNER_HIGHLIGHT, accent, 0.35f), STICK_HELD_THUMB_HIGHLIGHT_ALPHA)
+                            : withAlpha(cap, (cap >>> 24) * STICK_HELD_THUMB_HIGHLIGHT_ALPHA / 100);
                     ButtonEdgeGradient.drawInnerHighlight(canvas, paint, surfaceBounds, thumbRadius, highlight);
                 }
-                setupPaint(paint, Paint.Style.STROKE,
-                        withAlpha(tintSurface(STICK_THUMB_OUTLINE, accent, 0.55f), STICK_THUMB_OUTLINE_ALPHA),
-                        getOutlineWidth());
+                Integer rim = resolveAppearanceColor(capActive ? Layer.HELD_STICK_CAP_OUTLINE : Layer.STICK_CAP_OUTLINE, true);
+                int rimColor = rim != null ? rim : defaultAppearanceColor(Layer.STICK_CAP_OUTLINE, accent, fillColor);
+                setupPaint(paint, Paint.Style.STROKE, withAlpha(rimColor, rimColor >>> 24), getOutlineWidth());
                 canvas.drawCircle(thumbstickX, thumbstickY, thumbRadius, paint);
                 break;
             }
@@ -1055,13 +1151,18 @@ public class ControlElement {
                         boundingBox.right, boundingBox.bottom, radius, accent, fillColor, active);
                 drawMouseGlyph(canvas, boundingBox.centerX(), boundingBox.centerY(),
                         Math.min(boundingBox.width(), boundingBox.height()) * 0.45f,
-                        withAlpha(accent, 140));
+                        renderedTrackpadSymbol(active));
                 break;
             }
         }
     }
 
-    private void drawIcon(Canvas canvas, float cx, float cy, float width, float height, int iconId, int tint) {
+    private int renderedTrackpadSymbol(boolean active) {
+        Integer color = resolveAppearanceColor(active ? Layer.PRESSED_SYMBOL : Layer.SYMBOL, true);
+        return color != null ? withAlpha(color, color >>> 24) : withAlpha(legacySymbolColor(), 140);
+    }
+
+    private void drawIcon(Canvas canvas, float cx, float cy, float width, float height, int iconId, boolean active) {
         Paint paint = inputControlsView.getPaint();
 
         Bitmap icon = null;
@@ -1083,10 +1184,11 @@ public class ControlElement {
         if (icon == null) return;
 
         paint.setColor(0xffffffff);
-        int iconAlpha = (int)(230 * getEffectiveOpacity());
-        paint.setAlpha(Math.max(0, Math.min(255, iconAlpha)));
+        Integer symbol = resolveAppearanceColor(active ? Layer.PRESSED_SYMBOL : Layer.SYMBOL, true);
+        paint.setAlpha(withAlpha(0, symbol != null ? symbol >>> 24 : 230) >>> 24);
 
         if (!isCustom) {
+            int tint = symbol != null ? symbol | 0xff000000 : legacySymbolColor();
             if (themeColorFilter == null || themeColorFilterColor != tint) {
                 themeColorFilter = new PorterDuffColorFilter(tint, PorterDuff.Mode.SRC_IN);
                 themeColorFilterColor = tint;
@@ -1123,6 +1225,7 @@ public class ControlElement {
             if (opacity != 1.0f) elementJSONObject.put("opacity", opacity);
             if (customColor != 0) elementJSONObject.put("customColor", customColor);
             if (customFillColor != 0) elementJSONObject.put("fillColor", customFillColor);
+            appearance.writeTo(elementJSONObject);
             if (mouseMoveMode) elementJSONObject.put("mouseMoveMode", true);
             if (swipeable) elementJSONObject.put("swipeable", true);
             if (touchThrough) elementJSONObject.put("touchThrough", true);

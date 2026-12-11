@@ -3,9 +3,7 @@ package com.winlator.cmod.ui.inputcontrols
 import com.winlator.cmod.ui.theme.accentSliderColors
 import com.winlator.cmod.R
 import com.winlator.cmod.ui.theme.RevealSection
-import com.winlator.cmod.ui.theme.WinZMotion
 import com.winlator.cmod.ui.uiStr
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.semantics.Role
 import android.graphics.Bitmap
@@ -16,7 +14,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -33,7 +30,6 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -57,7 +53,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
@@ -76,7 +71,6 @@ import com.winlator.cmod.ui.theme.destructiveColor
 import kotlin.math.roundToInt
 import com.winlator.cmod.ui.theme.hairlineColor
 import com.winlator.cmod.ui.theme.TablerIcons
-import com.winlator.cmod.ui.theme.WinZMonoFontFamily
 
 enum class ControlElementIconTint { NONE, INVERT, BLUE }
 
@@ -116,9 +110,6 @@ data class ControlElementSettingsModel(
     val columnsMax: Int,
     val scalePercent: Int,
     val opacityPercent: Int,
-    val colorOptions: List<Int>,
-    val selectedColor: Int,
-    val selectedFillColor: Int,
     val showToggleSwitch: Boolean,
     val toggleSwitch: Boolean,
     // mouseMoveMode is only read in the BUTTON touch paths.
@@ -158,7 +149,8 @@ private val ZONE_SCALE_RANGE = 150f..500f
 internal fun ColumnScope.ControlElementSettingsPanelContent(
     model: ControlElementSettingsModel,
     cb: ControlElementSettingsCallbacks,
-    onClose: () -> Unit
+    onClose: () -> Unit,
+    onAppearance: () -> Unit
 ) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(
@@ -234,14 +226,7 @@ internal fun ColumnScope.ControlElementSettingsPanelContent(
         }
 
         Spacer(Modifier.height(10.dp))
-        ControlColorsPicker(
-            model.colorOptions,
-            model.selectedColor,
-            model.selectedFillColor,
-            uiStr(R.string.ui_color_from_profile),
-            cb::onColorSelected,
-            cb::onFillColorSelected
-        )
+        AppearanceRow(uiStr(R.string.ui_appearance), onClick = onAppearance)
 
         RevealSection(visible = model.showToggleSwitch) {
             Spacer(Modifier.height(10.dp))
@@ -398,159 +383,6 @@ private fun PercentSlider(
 }
 
 @Composable
-internal fun ControlColorsPicker(
-    options: List<Int>,
-    symbolColor: Int,
-    fillColor: Int,
-    defaultLabel: String,
-    onSymbolColor: (Int) -> Unit,
-    onFillColor: (Int) -> Unit
-) {
-    val swatches = remember(options) { options.filter { it != 0 } }
-    // Keep only one palette open, including in the toolbar's compact profile menu.
-    var expanded by remember { mutableStateOf<Int?>(null) }
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        ControlColorRow(uiStr(R.string.ui_symbol_color), symbolColor, defaultLabel, expanded == 0) {
-            expanded = if (expanded == 0) null else 0
-        }
-        RevealSection(visible = expanded == 0) {
-            ColorPickerPalette(swatches, symbolColor, defaultLabel, onSymbolColor)
-        }
-        ControlColorRow(uiStr(R.string.ui_fill_color), fillColor, defaultLabel, expanded == 1) {
-            expanded = if (expanded == 1) null else 1
-        }
-        RevealSection(visible = expanded == 1) {
-            ColorPickerPalette(swatches, fillColor, defaultLabel, onFillColor)
-        }
-    }
-}
-
-@Composable
-private fun ControlColorRow(label: String, color: Int, defaultLabel: String, expanded: Boolean, onClick: () -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    val shape = MaterialTheme.shapes.small
-    val chevronRotation by animateFloatAsState(
-        targetValue = if (expanded) 180f else 0f,
-        animationSpec = WinZMotion.standard(),
-        label = "color picker chevron"
-    )
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .background(colors.surfaceVariant)
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        Text(label, modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
-        if (color != 0) {
-            Box(Modifier.size(14.dp).clip(CircleShape).background(Color(color))
-                .border(1.dp, colors.outlineVariant, CircleShape))
-        }
-        Text(
-            if (color == 0) defaultLabel else String.format("#%06X", color and 0xFFFFFF),
-            style = MaterialTheme.typography.labelMedium,
-            color = colors.onSurfaceVariant
-        )
-        Icon(
-            TablerIcons.ChevronDown, contentDescription = null, tint = colors.onSurfaceVariant,
-            modifier = Modifier.size(16.dp).rotate(chevronRotation)
-        )
-    }
-}
-
-@Composable
-private fun ColorPickerPalette(options: List<Int>, color: Int, defaultLabel: String, onColor: (Int) -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        HexColorField(color, defaultLabel, onColor)
-        RevealSection(visible = color != 0) {
-            Text(
-                defaultLabel,
-                color = controlAccentColor(),
-                style = MaterialTheme.typography.labelLarge,
-                modifier = Modifier.clickable(role = Role.Button) { onColor(0) }.padding(vertical = 6.dp)
-            )
-        }
-        ColorSwatchGrid(options, color, onColor)
-    }
-}
-
-@Composable
-private fun ColorSwatchGrid(colors: List<Int>, selectedColor: Int, onSelected: (Int) -> Unit) {
-    val perRow = 8
-    val accent = controlAccentColor()
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        colors.chunked(perRow).forEach { row ->
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                row.forEach { color ->
-                    val isSelected = color == selectedColor
-                    // Selected = accent ring with a gap around the swatch, so it stays visible on
-                    // white/light swatches too (the old plain white border vanished on them).
-                    Box(
-                        modifier = Modifier
-                            .size(28.dp)
-                            .then(if (isSelected) Modifier.border(2.dp, accent, CircleShape) else Modifier)
-                            .padding(if (isSelected) 4.dp else 1.dp)
-                            .clip(CircleShape)
-                            .background(if (color != 0) Color(color) else Color.White)
-                            .clickable(indication = null, interactionSource = remember { MutableInteractionSource() }) { onSelected(color) }
-                    )
-                }
-            }
-        }
-    }
-}
-
-// "#RRGGBB" entry next to the palette (from WinLite's color picker). Applies as soon as six
-// valid hex digits are in; anything shorter or invalid just waits. Empty resets the color.
-@Composable
-private fun HexColorField(color: Int, defaultLabel: String, onColor: (Int) -> Unit) {
-    val accent = controlAccentColor()
-    val formatted = if (color == 0) "" else String.format("%06X", color and 0xFFFFFF)
-    var text by remember(color) { mutableStateOf(formatted) }
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Box(
-            Modifier
-                .size(32.dp)
-                .clip(CircleShape)
-                .background(if (color != 0) Color(color) else Color.White)
-                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape)
-        )
-        Spacer(Modifier.width(10.dp))
-        OutlinedTextField(
-            value = text,
-            onValueChange = { input ->
-                val cleaned = input.removePrefix("#").filter { it.isLetterOrDigit() }.take(6).uppercase()
-                text = cleaned
-                when {
-                    cleaned.isEmpty() -> if (color != 0) onColor(0)
-                    cleaned.length == 6 && cleaned.all { it in '0'..'9' || it in 'A'..'F' } -> {
-                        val value = (0xFF000000.toInt()) or cleaned.toInt(16)
-                        if (value != color) onColor(value)
-                    }
-                }
-            },
-            singleLine = true,
-            prefix = { Text("#", color = MaterialTheme.colorScheme.onSurfaceVariant) },
-            placeholder = { Text(defaultLabel) },
-            textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = WinZMonoFontFamily),
-            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters, autoCorrectEnabled = false, imeAction = ImeAction.Done),
-            shape = MaterialTheme.shapes.small,
-            modifier = Modifier.weight(1f),
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = accent,
-                unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
-                cursorColor = accent,
-                focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
-                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant
-            )
-        )
-    }
-}
-
-@Composable
 private fun SettingSwitchRow(
     label: String, checked: Boolean, onChange: (Boolean) -> Unit, enabled: Boolean = true
 ) {
@@ -567,13 +399,23 @@ private fun SettingSwitchRow(
 }
 
 @Composable
-private fun ThemedTextField(label: String, value: String, onValueChange: (String) -> Unit) {
+internal fun ThemedTextField(
+    label: String,
+    value: String,
+    onValueChange: (String) -> Unit,
+    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    prefix: (@Composable () -> Unit)? = null,
+    trailingIcon: (@Composable () -> Unit)? = null,
+) {
     val accent = controlAccentColor()
     OutlinedTextField(
         value = value,
         onValueChange = onValueChange,
         singleLine = true,
         label = { Text(label) },
+        prefix = prefix,
+        trailingIcon = trailingIcon,
+        keyboardOptions = keyboardOptions,
         shape = MaterialTheme.shapes.small,
         modifier = Modifier.fillMaxWidth(),
         colors = OutlinedTextFieldDefaults.colors(

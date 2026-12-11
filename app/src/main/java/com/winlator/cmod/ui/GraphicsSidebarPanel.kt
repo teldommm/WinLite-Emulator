@@ -40,9 +40,6 @@ data class GraphicsPanelState(
     val postFxModeIndex: Int,
     val reshadeEffectIndex: Int,
     val reshadeStrengthPercent: Int,
-    // GPU Turbo row: shown only when the container/shortcut option is on and the GPU is an Adreno.
-    val gpuTurboVisible: Boolean,
-    val gpuTurboEnabled: Boolean,
     val lsfg: LsfgPanelState
 )
 
@@ -89,7 +86,6 @@ interface GraphicsPanelCallbacks {
     fun onPostFxModeChanged(index: Int)
     fun onReshadeEffectChanged(index: Int)
     fun onReshadeStrengthChanged(percent: Int)
-    fun onGpuTurboChanged(enabled: Boolean)
     fun onLsfgChanged(qualitySelected: Boolean)
 }
 
@@ -137,7 +133,6 @@ private fun GraphicsSidebarPanel(
     var postFxIndex by remember { mutableStateOf(state.postFxModeIndex) }
     var reshadeIndex by remember { mutableStateOf(state.reshadeEffectIndex) }
     var reshadeStrength by remember { mutableStateOf(state.reshadeStrengthPercent) }
-    var gpuTurbo by remember { mutableStateOf(state.gpuTurboEnabled) }
     // Same visibility rule as the original updateSharpnessVis(): shown while Super Resolution
     // is on (any upscaler mode — SGSR/SGSR+/SGSR HQ/Lanczos2/Color Boost all read pc.sharpness
     // in their own shader) OR the Post Effect picker is set to DLS (index 1), since DLS also
@@ -260,20 +255,6 @@ private fun GraphicsSidebarPanel(
 
         SidebarGap()
         LsfgCard(state.lsfg, callbacks::onLsfgChanged)
-
-        if (state.gpuTurboVisible) {
-            SidebarGap()
-            SidebarCard {
-                SidebarInlineToggle(
-                    label = uiStr(R.string.ui_gpu_turbo),
-                    checked = gpuTurbo,
-                    onCheckedChange = {
-                        gpuTurbo = it
-                        callbacks.onGpuTurboChanged(it)
-                    }
-                )
-            }
-        }
 
         // Settings on this panel are saved as they change (per shortcut, or to the container when
         // launched without one) — there's no separate "Save Preset" step.

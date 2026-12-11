@@ -6,13 +6,14 @@ import java.io.File;
 
 /**
  * Adreno turbo: keeps the GPU at its top clock by switching the KGSL driver's power scaling off
- * (see gpu_turbo.c). Takes effect immediately and can be switched at any time, no game restart.
+ * (see gpu_turbo.c). The game session reads the saved setting at launch.
  *
  * It is a kernel-wide property that outlives the process, so callers must {@link #revert()} when the
  * game is left and {@link #clearStale()} at the start of a session. The kernel's thermal limits still
  * apply. Adreno only: without /dev/kgsl-3d0 {@link #isSupported()} is false and everything is a no-op.
  */
 public final class GpuTurbo {
+    public static final String EXTRA_ENABLED = "gpuTurbo";
     private static final String TAG = "GpuTurbo";
     private static final String KGSL_NODE = "/dev/kgsl-3d0";
 

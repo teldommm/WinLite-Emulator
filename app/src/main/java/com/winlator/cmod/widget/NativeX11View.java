@@ -69,6 +69,8 @@ public final class NativeX11View extends XServerRendererView implements SurfaceH
     private int hudMode;
     private long hudWindow, hudSourceFrames, hudGeneratedFrames, hudTime;
     private boolean hudLsfg;
+    private boolean threadHintsFrameMeter;
+    private long threadHintsWindow, threadHintsFrames, threadHintsTime;
     private String hudRenderer = "", hudGpu = "";
     private final Runnable hudCheck = new Runnable() {
         @Override public void run() {
@@ -392,6 +394,7 @@ public final class NativeX11View extends XServerRendererView implements SurfaceH
         hudWindow = 0;
         hudSourceFrames = hudGeneratedFrames = 0;
         hudTime = 0;
+        threadHintsTime = 0;
         hudRenderer = "";
         hudGpu = "";
         hudLsfg = false;
@@ -401,8 +404,35 @@ public final class NativeX11View extends XServerRendererView implements SurfaceH
 
     private void startHudPolling() {
         if (handle == 0 || destroyed || paused) return;
-        nativeHudEnabled(handle, hudMode != 0);
+        nativeHudEnabled(handle, hudMode != 0 || threadHintsFrameMeter);
         if (hudMode != 0) post(hudCheck);
+    }
+
+    public synchronized void setThreadHintsFrameMeterEnabled(boolean enabled) {
+        if (threadHintsFrameMeter == enabled) return;
+        threadHintsFrameMeter = enabled;
+        threadHintsWindow = threadHintsFrames = threadHintsTime = 0;
+        if (handle != 0 && !paused && hudMode == 0) nativeHudEnabled(handle, enabled);
+    }
+
+    public synchronized double sampleThreadHintsFps() {
+        if (handle == 0 || paused || !threadHintsFrameMeter) return 0;
+        String[] sample = nativeHudSnapshot(handle);
+        if (sample == null || sample.length < 2) return 0;
+        long window = Long.parseLong(sample[0]);
+        long frames = Long.parseLong(sample[1]);
+        long now = System.nanoTime();
+        double fps = window != 0 && window == threadHintsWindow && frames >= threadHintsFrames
+                && threadHintsTime != 0 && now > threadHintsTime
+                ? (frames - threadHintsFrames) * 1e9 / (now - threadHintsTime) : 0;
+        threadHintsWindow = window;
+        threadHintsFrames = frames;
+        threadHintsTime = now;
+        return fps;
+    }
+
+    public synchronized double getThreadHintsRefreshRate() {
+        return lsfgRefresh;
     }
 
     private void resetHudFrameCounters() {

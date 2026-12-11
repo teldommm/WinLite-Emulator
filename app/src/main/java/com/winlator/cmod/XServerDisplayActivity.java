@@ -72,6 +72,7 @@ import com.winlator.cmod.core.OpenGLDriverDefaults;
 import com.winlator.cmod.core.OpenGLDriverLoader;
 import com.winlator.cmod.core.PreloaderDialog;
 import com.winlator.cmod.core.ProcessHelper;
+import com.winlator.cmod.core.GameThreadHints;
 import com.winlator.cmod.core.StringUtils;
 import com.winlator.cmod.core.ThreadPlacementController;
 import com.winlator.cmod.core.TarCompressorUtils;
@@ -305,6 +306,8 @@ public class XServerDisplayActivity extends AppCompatActivity {
 
     private GuestProgramLauncherComponent guestProgramLauncherComponent;
     private ThreadPlacementController threadPlacementController;
+    private GameThreadHints gameThreadHints;
+    private boolean gameInForeground, threadHintsGuestStarted;
     private EnvVars overrideEnvVars;
 
     @Override
@@ -818,6 +821,7 @@ public class XServerDisplayActivity extends AppCompatActivity {
     @Override
     public void onResume() {
         super.onResume();
+        gameInForeground = true;
 
         if (environment != null) xServerView.onResume();
         if (environment != null) startThreadPlacement();
@@ -826,6 +830,7 @@ public class XServerDisplayActivity extends AppCompatActivity {
         // Thaw only what onPause() froze, and never a game the player paused by hand.
         if (backgroundSuspended && !isPaused) resumeGame();
         backgroundSuspended = false;
+        startThreadHints();
         restoreGamePointerCapture();
 
         startTime = System.currentTimeMillis();
@@ -835,6 +840,8 @@ public class XServerDisplayActivity extends AppCompatActivity {
 
     @Override
     public void onPause() {
+        gameInForeground = false;
+        stopThreadHints();
         if (taskManagerSidebar != null) taskManagerSidebar.stop();
         stopThreadPlacement(false);
         if (!isInPictureInPictureMode()) GpuTurbo.revert();
@@ -860,6 +867,7 @@ public class XServerDisplayActivity extends AppCompatActivity {
     // process + audio (XEnvironment), every Wine process, and the controller rumble (a frozen
     // game can't send its own rumble "stop").
     private void suspendGame() {
+        stopThreadHints();
         if (environment != null) environment.onPause();
         ProcessHelper.pauseAllWineProcesses();
         com.winlator.cmod.widget.TouchHaptics.shared(this).stopAllRumble();
@@ -868,6 +876,7 @@ public class XServerDisplayActivity extends AppCompatActivity {
     private void resumeGame() {
         if (environment != null) environment.onResume();
         ProcessHelper.resumeAllWineProcesses();
+        startThreadHints();
     }
 
     private void enterPipMode() {
@@ -980,6 +989,7 @@ public class XServerDisplayActivity extends AppCompatActivity {
 
     private void exit() {
         if (!exiting.compareAndSet(false, true)) return;
+        stopThreadHints();
         boolean removeLoadingBar = PreferenceManager.getDefaultSharedPreferences(this)
                 .getBoolean("remove_loading_bar_when_booting_games", false);
         View shutdownOverlay = removeLoadingBar ? null : ThemedLoadingOverlayHost.show(this, getString(R.string.shutdown));
@@ -1082,6 +1092,8 @@ public class XServerDisplayActivity extends AppCompatActivity {
 
     @Override
     protected void onDestroy() {
+        gameInForeground = false;
+        stopThreadHints();
         releaseInGameControlsEditor();
         if (current == this) current = null;
         if (winlatorLogcatLogger != null) {
@@ -1380,6 +1392,10 @@ public class XServerDisplayActivity extends AppCompatActivity {
             wineRequestHandler.start();
 
         startThreadPlacement();
+        handler.post(() -> {
+            threadHintsGuestStarted = true;
+            startThreadHints();
+        });
 
         dxwrapperConfig = null;
 
@@ -1562,8 +1578,8 @@ public class XServerDisplayActivity extends AppCompatActivity {
 
         AppUtils.observeSoftKeyboardVisibility(drawerLayout, renderer::setScreenOffsetYRelativeToCursor);
 
-        setupSidebarHudControls();
         initGpuTurbo();
+        setupSidebarHudControls();
         setupSidebarGraphicsControls();
     }
 
@@ -2063,8 +2079,6 @@ public class XServerDisplayActivity extends AppCompatActivity {
                 initPFX,
                 0,  // ReShade never persisted anything in the original either — always starts Off
                 graphicsReshadeStrength,
-                gpuTurboMenuVisible,
-                gpuTurboWanted,
                 lsfg
         );
 
@@ -2148,13 +2162,6 @@ public class XServerDisplayActivity extends AppCompatActivity {
                 if (vkRenderer != null)
                     applyLsfgSettings(vkRenderer, lsfg);
                 saveLsfgSettings(lsfg, qualitySelected);
-            }
-
-            @Override
-            public void onGpuTurboChanged(boolean enabled) {
-                gpuTurboWanted = enabled;
-                GpuTurbo.apply(enabled);
-                saveGpuTurbo(enabled);
             }
 
         };
@@ -3226,29 +3233,32 @@ public class XServerDisplayActivity extends AppCompatActivity {
         }
     }
 
-    // GPU Turbo: the container option (a shortcut can override it) only decides whether the toggle
-    // is offered in the in-game menu. The switch itself is saved where the other graphics settings
-    // are and applied again at every launch; it is cleared whenever the game is left.
-    private boolean gpuTurboMenuVisible;
+    private void startThreadHints() {
+        if (gameThreadHints != null || !gameInForeground || !threadHintsGuestStarted
+                || isPaused || controlsEditorFroze || exiting.get() || !GameThreadHints.isSupported()) return;
+        String containerValue = container.getExtra(GameThreadHints.EXTRA_ENABLED, "0");
+        String enabled = shortcut == null ? containerValue
+                : shortcut.getExtra(GameThreadHints.EXTRA_ENABLED, containerValue);
+        if (!"1".equals(enabled)) return;
+
+        NativeX11View view = (NativeX11View) xServerView;
+        gameThreadHints = GameThreadHints.start(this, view::sampleThreadHintsFps, view::getThreadHintsRefreshRate);
+        if (gameThreadHints != null) view.setThreadHintsFrameMeterEnabled(true);
+    }
+
+    private void stopThreadHints() {
+        if (gameThreadHints == null) return;
+        gameThreadHints.close();
+        gameThreadHints = null;
+        ((NativeX11View) xServerView).setThreadHintsFrameMeterEnabled(false);
+    }
+
     private boolean gpuTurboWanted;
 
     private void initGpuTurbo() {
-        String fallback = container != null ? container.getExtra("gpuTurboMenu", "0") : "0";
-        String option = shortcut != null ? shortcut.getExtra("gpuTurboMenu", fallback) : fallback;
-        gpuTurboMenuVisible = "1".equals(option) && GpuTurbo.isSupported();
-        gpuTurboWanted = gpuTurboMenuVisible && "1".equals(readGraphicsExtra("gpuTurbo"));
+        gpuTurboWanted = GpuTurbo.isSupported() && "1".equals(readGraphicsExtra(GpuTurbo.EXTRA_ENABLED));
         GpuTurbo.clearStale();
-        GpuTurbo.apply(gpuTurboWanted);
-    }
-
-    private void saveGpuTurbo(boolean enabled) {
-        if (shortcut != null) {
-            shortcut.putExtra("gpuTurbo", enabled ? "1" : "0");
-            shortcut.saveData();
-        } else if (container != null) {
-            container.putExtra("gpuTurbo", enabled ? "1" : "0");
-            container.saveData();
-        }
+        if (gameInForeground) GpuTurbo.apply(gpuTurboWanted);
     }
 
     public void assignNativeTaskAffinity(int processId, String className, boolean wow64) {

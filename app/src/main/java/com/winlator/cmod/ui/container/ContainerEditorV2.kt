@@ -80,6 +80,7 @@ import com.winlator.cmod.core.FileUtils
 import com.winlator.cmod.core.GPUInformation
 import com.winlator.cmod.core.OpenGLDriverDefaults
 import com.winlator.cmod.core.GpuTurbo
+import com.winlator.cmod.core.GameThreadHints
 import com.winlator.cmod.core.ImageUtils
 import com.winlator.cmod.core.AudioOutputSettings
 import com.winlator.cmod.core.StringUtils
@@ -237,7 +238,7 @@ private class ContainerEditorStateV2(
     var wrapperConfig by mutableStateOf(editing?.dxWrapperConfig ?: Container.DEFAULT_DXWRAPPERCONFIG)
     var dxvkVersion by mutableStateOf(readConfig(wrapperConfig, "version", ',').ifBlank { DefaultVersion.DXVK })
     var vkd3dVersion by mutableStateOf(readConfig(wrapperConfig, "vkd3dVersion", ',').ifBlank { DefaultVersion.VKD3D })
-    var vkd3dLevel by mutableStateOf(readConfig(wrapperConfig, "vkd3dLevel", ',').ifBlank { "12_1" })
+    var vkd3dLevel by mutableStateOf(DXVKConfig.vkd3dFeatureLevel(readConfig(wrapperConfig, "vkd3dLevel", ',')))
     var frameRate by mutableStateOf(readConfig(wrapperConfig, "framerate", ',').ifBlank { "0" })
     var maxFrameLatency by mutableStateOf(readConfig(wrapperConfig, "maxFrameLatency", ',') == "1")
     var async by mutableStateOf(readConfig(wrapperConfig, "async", ',') == "1")
@@ -258,7 +259,8 @@ private class ContainerEditorStateV2(
     var syncCpu by mutableStateOf(editing?.isSyncCpuTopology ?: false)
     // Off by default; stored in the container's extra data ("1" = on).
     var threadPlacement by mutableStateOf(editing?.getExtra("threadPlacement", "0") == "1")
-    var gpuTurboMenu by mutableStateOf(editing?.getExtra("gpuTurboMenu", "0") == "1")
+    var threadHints by mutableStateOf(editing?.getExtra(GameThreadHints.EXTRA_ENABLED, "0") == "1")
+    var gpuTurbo by mutableStateOf(editing?.getExtra(GpuTurbo.EXTRA_ENABLED, "0") == "1")
 
     private val cpuCount = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
     val cpu64 = mutableStateListOf<Boolean>().apply {
@@ -319,7 +321,7 @@ private class ContainerEditorStateV2(
         rendererPresentMode, rendererSwapRB, rendererDriver, filterMode, surfaceFormat, surfaceUbwc, perfHint, vulkanPacer,
         graphicsDriver, graphicsConfig,
         wrapper, wrapperConfig, emulator, fexVersion, boxVersion, fexPreset, forceSsbs, boxPreset, exclusive, xinput, dinput,
-        syncCpu, threadPlacement, gpuTurboMenu, startup, openGlDefaultInitialized, envVars,
+        syncCpu, threadPlacement, threadHints, gpuTurbo, startup, openGlDefaultInitialized, envVars,
         cpu64.joinToString(), cpu32.joinToString(), components.entries.sortedBy { it.key }.joinToString()
     ).joinToString("|")
 }
@@ -464,7 +466,8 @@ internal fun ContainerEditorV2(editId: Int?, onBack: () -> Unit, onCreated: () -
         container.setCPUListWoW64(state.cpu32.indices.filter { state.cpu32[it] }.joinToString(","))
         container.setSyncCpuTopology(state.syncCpu)
         container.putExtra("threadPlacement", if (state.threadPlacement) "1" else "0")
-        container.putExtra("gpuTurboMenu", if (state.gpuTurboMenu) "1" else "0")
+        container.putExtra(GameThreadHints.EXTRA_ENABLED, if (state.threadHints) "1" else "0")
+        container.putExtra(GpuTurbo.EXTRA_ENABLED, if (state.gpuTurbo) "1" else "0")
         container.setGraphicsDriver(state.graphicsDriver)
         container.setGraphicsDriverConfig(state.graphicsConfig)
         container.setRendererPresentMode(state.rendererPresentMode)
@@ -569,7 +572,8 @@ internal fun ContainerEditorV2(editId: Int?, onBack: () -> Unit, onCreated: () -
                     .put(DirectAudioDriver.EXTRA_MIC, if (state.directAudioMic) "1" else "0")
                     .put("openGlDefaultInitialized", if (state.openGlDefaultInitialized) "1" else "0")
                     .put("threadPlacement", if (state.threadPlacement) "1" else "0")
-                    .put("gpuTurboMenu", if (state.gpuTurboMenu) "1" else "0"))
+                    .put(GameThreadHints.EXTRA_ENABLED, if (state.threadHints) "1" else "0")
+                    .put(GpuTurbo.EXTRA_ENABLED, if (state.gpuTurbo) "1" else "0"))
             }
             manager.createContainerAsync(data, contents) { created ->
                 creating = false
@@ -978,7 +982,7 @@ private fun ContainerCategoryV2(
                         }
                     }
                     SettingsDivider()
-                    SettingChoice(uiStr(R.string.ui_vkd3d_feature_level), s.vkd3dLevel, listOf("12_0", "12_1", "12_2", "11_1", "11_0", "10_1", "10_0", "9_3", "9_2", "9_1")) {
+                    SettingChoice(uiStr(R.string.ui_vkd3d_feature_level), s.vkd3dLevel, DXVKConfig.VKD3D_FEATURE_LEVELS) {
                         s.vkd3dLevel = it; s.wrapperValue("vkd3dLevel", it)
                     }
                     SettingsDivider()
@@ -1098,8 +1102,12 @@ private fun ContainerCategoryV2(
                 SettingsDivider()
                 SettingToggle(uiStr(R.string.ui_thread_placement), s.threadPlacement) { s.threadPlacement = it }
                 SettingsDivider()
+                if (GameThreadHints.isSupported()) {
+                    SettingToggle(uiStr(R.string.ui_thread_hints), s.threadHints) { s.threadHints = it }
+                    SettingsDivider()
+                }
                 if (GpuTurbo.isSupported()) {
-                    SettingToggle(uiStr(R.string.ui_gpu_turbo_menu), s.gpuTurboMenu) { s.gpuTurboMenu = it }
+                    SettingToggle(uiStr(R.string.ui_gpu_turbo), s.gpuTurbo) { s.gpuTurbo = it }
                     SettingsDivider()
                 }
                 CpuSelectorRow(uiStr(R.string.processor_affinity), s.cpu64) { index, checked -> s.cpu64[index] = checked }

@@ -2,6 +2,9 @@ package com.winlator.cmod.contentdialog;
 
 import android.content.Context;
 
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
 import java.util.Locale;
 
 import com.winlator.cmod.container.Container;
@@ -16,6 +19,14 @@ public class DXVKConfig {
     // Trimmed to the static config codec used live by XServerDisplayActivity,
     // and renamed since it's no longer a dialog.
     public static final String DEFAULT_CONFIG = Container.DEFAULT_DXWRAPPERCONFIG;
+    public static final List<String> VKD3D_FEATURE_LEVELS = Collections.unmodifiableList(Arrays.asList(
+            Container.DEFAULT_VKD3D_FEATURE_LEVEL, "12_0", "12_1", "12_2", "11_1", "11_0",
+            "10_1", "10_0", "9_3", "9_2", "9_1"));
+
+    public static String vkd3dFeatureLevel(String level) {
+        String value = level.trim();
+        return VKD3D_FEATURE_LEVELS.contains(value) ? value : Container.DEFAULT_VKD3D_FEATURE_LEVEL;
+    }
 
     public static KeyValueSet parseConfig(Object config) {
         String data = config != null && !config.toString().isEmpty() ? config.toString() : DEFAULT_CONFIG;
@@ -126,7 +137,10 @@ public class DXVKConfig {
         if (!content.isEmpty())
             envVars.put("DXVK_CONFIG", content);
 
-        envVars.put("VKD3D_FEATURE_LEVEL", config.get("vkd3dLevel"));
+        String featureLevel = vkd3dFeatureLevel(config.get("vkd3dLevel"));
+        if (!Container.DEFAULT_VKD3D_FEATURE_LEVEL.equals(featureLevel)) {
+            envVars.put("VKD3D_FEATURE_LEVEL", featureLevel);
+        }
         envVars.put("DXVK_STATE_CACHE_PATH", context.getFilesDir() + "/imagefs/" + ImageFs.CACHE_PATH);
     }
 }

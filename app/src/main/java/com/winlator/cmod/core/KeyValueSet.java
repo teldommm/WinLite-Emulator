@@ -85,7 +85,8 @@ public class KeyValueSet implements Iterable<String[]> {
     @Override
     public Iterator<String[]> iterator() {
         final int[] start = {0};
-        final int[] end = {data.indexOf(",")};
+        int firstEnd = data.indexOf(',');
+        final int[] end = {firstEnd == -1 ? data.length() : firstEnd};
         final String[] item = new String[2];
         return new Iterator<String[]>() {
             @Override

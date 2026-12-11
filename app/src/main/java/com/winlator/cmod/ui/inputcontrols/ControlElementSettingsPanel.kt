@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -70,6 +71,7 @@ import com.winlator.cmod.ui.theme.controlAccentColor
 import com.winlator.cmod.ui.theme.destructiveColor
 import kotlin.math.roundToInt
 import com.winlator.cmod.ui.theme.hairlineColor
+import com.winlator.cmod.ui.theme.tabularNumbers
 import com.winlator.cmod.ui.theme.TablerIcons
 
 enum class ControlElementIconTint { NONE, INVERT, BLUE }
@@ -353,28 +355,47 @@ private fun PercentSlider(
     valueLabel: (Int) -> String = { "$it%" }
 ) {
     var live by remember(percent) { mutableStateOf(percent.toFloat().coerceIn(range)) }
-    val accent = controlAccentColor()
+    EditorSlider(
+        label = title,
+        valueText = valueLabel(live.roundToInt()),
+        value = live,
+        range = range,
+        onValueChange = {
+            val before = live.roundToInt()
+            live = it
+            val now = it.roundToInt()
+            if (now != before) onPreview(now)
+        },
+        // Releasing at the original value still closes the undo step started by preview.
+        onValueChangeFinished = { onChange(live.roundToInt()) }
+    )
+}
+
+@Composable
+internal fun EditorSlider(
+    label: String,
+    valueText: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    onValueChange: (Float) -> Unit,
+    onValueChangeFinished: (() -> Unit)? = null,
+) {
     Column(Modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.weight(1f)) { SidebarCaption(title) }
+            Box(Modifier.weight(1f)) { SidebarCaption(label) }
             Text(
-                valueLabel(live.roundToInt()),
-                style = MaterialTheme.typography.labelLarge,
+                valueText,
+                modifier = Modifier.widthIn(min = 40.dp),
+                style = MaterialTheme.typography.labelLarge.tabularNumbers(),
                 fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurface
+                color = MaterialTheme.colorScheme.onSurface,
+                textAlign = TextAlign.End
             )
         }
         Slider(
-            value = live,
-            onValueChange = {
-                val before = live.roundToInt()
-                live = it
-                val now = it.roundToInt()
-                if (now != before) onPreview(now)
-            },
-            // Always reported, even when released back on the starting value: it also closes
-            // the edit that the first preview opened (undo snapshot bookkeeping in the Activity).
-            onValueChangeFinished = { onChange(live.roundToInt()) },
+            value = value,
+            onValueChange = onValueChange,
+            onValueChangeFinished = onValueChangeFinished,
             modifier = Modifier.fillMaxWidth(),
             valueRange = range,
             colors = accentSliderColors()

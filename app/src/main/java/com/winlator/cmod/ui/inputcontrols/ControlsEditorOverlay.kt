@@ -13,6 +13,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.widget.FrameLayout
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -194,50 +195,68 @@ class ControlsEditorOverlay(
                         exit = WinZMotion.dialogCardExit(targetScale = 0.96f)
                     ) {
                         FloatingSurface {
-                            Column(
-                                Modifier
-                                    .width(340.dp)
-                                    .heightIn(max = maxHeight)
-                                    .padding(start = 16.dp, end = 10.dp, top = 10.dp, bottom = 12.dp)
-                            ) {
-                                when (pane.value) {
-                                    Pane.ELEMENT -> panelModel.value?.let { model ->
-                                        ControlElementSettingsPanelContent(
-                                            model, settingsCallbacks,
-                                            onClose = this@ControlsEditorOverlay::closeSettings,
-                                            onAppearance = { showAppearance(Pane.ELEMENT_APPEARANCE) }
-                                        )
-                                    }
-                                    Pane.PROFILE_APPEARANCE, Pane.ELEMENT_APPEARANCE -> {
-                                        val entireProfile = pane.value == Pane.PROFILE_APPEARANCE
-                                        val revision = if (entireProfile) 0 else selectionRevision.intValue
-                                        key(pane.value, revision, appearanceRevision.intValue) {
-                                            val layer = appearanceLayer.value
-                                            val element = if (entireProfile) null else canvas.selectedElement
-                                            AppearancePanelContent(
-                                                entireProfile = entireProfile,
-                                                showStick = entireProfile || element?.type == ControlElement.Type.STICK,
-                                                showSymbol = entireProfile || element?.type != ControlElement.Type.STICK,
-                                                layer = layer,
-                                                pressed = previewPressed.value,
-                                                playOpacity = playOpacity,
-                                                getColor = { appearanceColor(element, it) },
-                                                hasOverride = { hasAppearanceOverride(element, it) },
-                                                onEditLayer = { setAppearanceLayer(it) },
-                                                onPressed = {
-                                                    previewPressed.value = it
-                                                    updateAppearancePreview()
-                                                },
-                                                onPreviewColor = { color -> canvas.setAppearanceDraft(layer, color) },
-                                                onApplyColor = { color ->
-                                                    if (layer != null) {
-                                                        actions.onAppearanceChanged(entireProfile, layer, color)
-                                                        setAppearanceLayer(null)
-                                                    }
-                                                },
-                                                onBack = this@ControlsEditorOverlay::navigateBack,
-                                                onClose = this@ControlsEditorOverlay::closeSettings
+                            AnimatedContent(
+                                targetState = pane.value,
+                                transitionSpec = { editorPageTransition(forward = targetState != Pane.ELEMENT) },
+                                label = "controls editor panel"
+                            ) { displayedPane ->
+                                Column(
+                                    Modifier
+                                        .width(340.dp)
+                                        .heightIn(max = maxHeight)
+                                        .padding(start = 16.dp, end = 10.dp, top = 10.dp, bottom = 12.dp)
+                                ) {
+                                    when (displayedPane) {
+                                        Pane.ELEMENT -> panelModel.value?.let { model ->
+                                            ControlElementSettingsPanelContent(
+                                                model, settingsCallbacks,
+                                                onClose = { if (isActive(displayedPane)) closeSettings() },
+                                                onAppearance = {
+                                                    if (isActive(displayedPane)) showAppearance(Pane.ELEMENT_APPEARANCE)
+                                                }
                                             )
+                                        }
+                                        Pane.PROFILE_APPEARANCE, Pane.ELEMENT_APPEARANCE -> {
+                                            val entireProfile = displayedPane == Pane.PROFILE_APPEARANCE
+                                            val revision = if (entireProfile) 0 else selectionRevision.intValue
+                                            key(displayedPane, revision, appearanceRevision.intValue) {
+                                                val layer = appearanceLayer.value
+                                                val element = if (entireProfile) null else canvas.selectedElement
+                                                AppearancePanelContent(
+                                                    entireProfile = entireProfile,
+                                                    showStick = entireProfile || element?.type == ControlElement.Type.STICK,
+                                                    showSymbol = entireProfile || element?.type != ControlElement.Type.STICK,
+                                                    layer = layer,
+                                                    pressed = previewPressed.value,
+                                                    playOpacity = playOpacity,
+                                                    getColor = { appearanceColor(element, it) },
+                                                    hasOverride = { hasAppearanceOverride(element, it) },
+                                                    onEditLayer = {
+                                                        if (isActive(displayedPane) && appearanceLayer.value == null) {
+                                                            setAppearanceLayer(it)
+                                                        }
+                                                    },
+                                                    onPressed = {
+                                                        if (isActive(displayedPane)) {
+                                                            previewPressed.value = it
+                                                            updateAppearancePreview()
+                                                        }
+                                                    },
+                                                    onPreviewColor = { color ->
+                                                        if (isActive(displayedPane) && appearanceLayer.value == layer) {
+                                                            canvas.setAppearanceDraft(layer, color)
+                                                        }
+                                                    },
+                                                    onApplyColor = { color ->
+                                                        if (layer != null && isActive(displayedPane) && appearanceLayer.value == layer) {
+                                                            actions.onAppearanceChanged(entireProfile, layer, color)
+                                                            setAppearanceLayer(null)
+                                                        }
+                                                    },
+                                                    onBack = { if (isActive(displayedPane)) navigateBack() },
+                                                    onClose = { if (isActive(displayedPane)) closeSettings() }
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -326,6 +345,8 @@ class ControlsEditorOverlay(
         undoAvailable.value = value
     }
 
+    private fun isActive(displayedPane: Pane): Boolean = panelOpen.value && pane.value == displayedPane
+
     fun isSettingsOpen(): Boolean = panelOpen.value
 
     fun isElementSettingsOpen(): Boolean = isSettingsOpen() && pane.value != Pane.PROFILE_APPEARANCE
@@ -387,7 +408,6 @@ class ControlsEditorOverlay(
 
     fun hideSettings() {
         panelOpen.value = false
-        appearanceLayer.value = null
         updateAppearancePreview()
     }
 
@@ -462,7 +482,8 @@ class ControlsEditorOverlay(
         val spaceAbove = tbTop - 2 * margin
         val pw = panelView.width.toFloat()
         val ph = panelView.height.toFloat()
-        val below = spaceBelow >= ph || spaceBelow >= spaceAbove
+        // The animated height must not change which side the panel is anchored to.
+        val below = spaceBelow >= spaceAbove
 
         val maxHeight = max(dp(160f), if (below) spaceBelow else spaceAbove).toInt()
         if (panelMaxHeightPx.intValue != maxHeight) panelMaxHeightPx.intValue = maxHeight
@@ -470,10 +491,13 @@ class ControlsEditorOverlay(
         if (pw == 0f || ph == 0f) return
 
         var px = ((tbLeft + tbRight) / 2f - pw / 2f).coerceIn(margin, max(margin, cw - pw - margin))
-        val py = if (below) tbBottom + margin else tbTop - margin - ph
+        val panelEdge = if (below) tbBottom + margin else tbTop - margin
+        val py = if (below) panelEdge else panelEdge - ph
 
         val box = canvas.selectedElement?.boundingBox
-        if (box != null && RectF(px, py, px + pw, py + ph).intersects(
+        val top = if (below) panelEdge else panelEdge - maxHeight
+        val bottom = if (below) panelEdge + maxHeight else panelEdge
+        if (box != null && RectF(px, top, px + pw, bottom).intersects(
                 box.left.toFloat(), box.top.toFloat(), box.right.toFloat(), box.bottom.toFloat()
             )
         ) {

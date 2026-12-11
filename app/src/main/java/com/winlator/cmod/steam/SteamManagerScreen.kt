@@ -37,8 +37,6 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.lazy.itemsIndexed
-import com.winlator.cmod.ui.theme.RevealOnEnter
 import com.winlator.cmod.ui.theme.RevealSection
 import com.winlator.cmod.ui.theme.WinZMotion
 import com.winlator.cmod.ui.theme.TablerIcons
@@ -101,7 +99,6 @@ import java.io.File
             }
         }
         RevealSection(!(state.signedIn && state.libraryLoading) && state.libraryError.isNotEmpty()) { Text(state.libraryError, Modifier.padding(16.dp), color = MaterialTheme.colorScheme.error) }
-        val revealed = remember { mutableSetOf<String>() }
         Box(Modifier.weight(1f).fillMaxWidth()) {
             AnimatedContent(tab, transitionSpec = { fadeIn(WinZMotion.enter()) togetherWith fadeOut(WinZMotion.exit()) }, label = "steamTab") { currentTab ->
         if (currentTab == 1) {
@@ -111,13 +108,11 @@ import java.io.File
                 item { SteamAccountCard(profile, state.signedIn, apps.size, installed) }
                 item { SteamSectionTitle(uiStr(R.string.steam_ui_achievements), Modifier.padding(top = 0.dp)) }
                 item { Text(uiStr(R.string.steam_ui_achievements_help), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 3.dp)) }
-                itemsIndexed(achievementCache.keys.toList()) { index, id ->
+                items(achievementCache.keys.toList(), key = { it }) { id ->
                     val list = achievementCache[id].orEmpty()
-                    RevealOnEnter("a$id", index, revealed, Modifier.fillMaxWidth()) {
-                        SteamCard(Modifier.fillMaxWidth(), onClick = { openGame(id) }) {
-                            SteamRow(TablerIcons.Trophy, apps.find { SteamLibrary.appId(it.shortcutPath) == id }?.name ?: uiStr(R.string.steam_ui_game),
-                                uiStr(R.string.steam_ui_ach_count, list.count { it.unlocked }, list.size))
-                        }
+                    SteamCard(Modifier.fillMaxWidth(), onClick = { openGame(id) }) {
+                        SteamRow(TablerIcons.Trophy, apps.find { SteamLibrary.appId(it.shortcutPath) == id }?.name ?: uiStr(R.string.steam_ui_game),
+                            uiStr(R.string.steam_ui_ach_count, list.count { it.unlocked }, list.size))
                     }
                 }
             }
@@ -144,10 +139,10 @@ import java.io.File
                         RevealSection(search) { SteamSearchField(query, { query = it }, Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) }
                     }
                 }
-                itemsIndexed(visible, key = { _, it -> it.id }) { index, app ->
+                items(visible, key = { it.id }) { app ->
                     val id = SteamLibrary.appId(app.shortcutPath)!!
                     val isInstalled = app.containerName == "Steam · Installed"
-                    RevealOnEnter("g$currentTab-$id", index, revealed, Modifier.fillMaxWidth()) { SteamCard(Modifier.fillMaxWidth(), onClick = { openGame(id) }) {
+                    SteamCard(Modifier.fillMaxWidth(), onClick = { openGame(id) }) {
                         SteamGameArt(id, isInstalled, Modifier.fillMaxWidth().padding(6.dp).aspectRatio(460f / 215f).clip(WinZShapes.Small))
                         Row(Modifier.fillMaxWidth().padding(start = 10.dp, end = 6.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
@@ -174,7 +169,7 @@ import java.io.File
                                 }
                             }
                         }
-                    } }
+                    }
                 }
                 if (visible.isEmpty() && libraryReady && currentTab == tab) {
                     item(key = "empty", span = { GridItemSpan(maxLineSpan) }) {

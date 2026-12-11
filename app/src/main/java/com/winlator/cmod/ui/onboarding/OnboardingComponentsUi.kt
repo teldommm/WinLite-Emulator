@@ -84,8 +84,6 @@ import com.winlator.cmod.ui.theme.TablerIcons
 import com.winlator.cmod.ui.theme.DEFAULT_REVEAL_ROWS
 import com.winlator.cmod.ui.theme.RevealOnEnter
 
-private const val MANAGER_REVEAL_ROWS = 12
-
 private val bundledRuntimeId = "bundled:${ProtonPackageManager.DEFAULT_IDENTIFIER}"
 private val bundledRuntimeName = ProtonPackageManager.getPackage(ProtonPackageManager.DEFAULT_IDENTIFIER)?.title
     ?: "Proton 10.0-5 arm64ec"
@@ -221,7 +219,7 @@ internal fun OnboardingComponentsScreen(
     }
     val showBundled = category == "Recommended" || category == "Wine & Proton"
     val showLocalInstallProgress = installing == "local"
-    val revealRows = if (managerMode) MANAGER_REVEAL_ROWS else DEFAULT_REVEAL_ROWS
+    val revealRows = if (managerMode) 0 else DEFAULT_REVEAL_ROWS
 
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         if (landscape) {

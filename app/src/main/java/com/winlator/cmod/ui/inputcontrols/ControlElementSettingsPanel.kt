@@ -423,7 +423,6 @@ internal fun ThemedTextField(
             unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
             focusedLabelColor = accent,
             unfocusedLabelColor = MaterialTheme.colorScheme.onSurfaceVariant,
-            cursorColor = accent,
             focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
             unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant
         )

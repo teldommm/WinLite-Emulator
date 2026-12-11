@@ -7,6 +7,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -37,13 +38,15 @@ fun RevealOnEnter(
     content: @Composable () -> Unit
 ) {
     val already = remember(id) { index >= revealRows || id in revealed }
-    val progress = remember(id) { Animatable(if (already) 1f else 0f) }
+    if (already) {
+        Box(modifier) { content() }
+        return
+    }
+    val progress = remember(id) { Animatable(0f) }
     LaunchedEffect(id) {
-        if (!already) {
-            revealed.add(id)
-            delay(index * 35L)
-            progress.animateTo(1f, tween(340, easing = FastOutSlowInEasing))
-        }
+        revealed.add(id)
+        delay(index * 35L)
+        progress.animateTo(1f, tween(340, easing = FastOutSlowInEasing))
     }
     Box(
         modifier.graphicsLayer {
@@ -63,6 +66,10 @@ fun FadeInOnShow(enabled: Boolean = true, durationMillis: Int = 260, content: @C
     Box(Modifier.graphicsLayer { this.alpha = alpha.value }) { content() }
 }
 
+private val sectionEnter = expandVertically(tween(260, easing = FastOutSlowInEasing)) +
+    fadeIn(tween(220, delayMillis = 40))
+private val sectionExit = shrinkVertically(tween(210, easing = FastOutSlowInEasing)) + fadeOut(tween(140))
+
 // A row (or group of rows) that appears or disappears when a setting changes: it unfolds in height
 // and fades, so the rows below slide instead of jumping. Put the leading gap/divider inside.
 @Composable
@@ -70,9 +77,16 @@ fun RevealSection(visible: Boolean, modifier: Modifier = Modifier, content: @Com
     AnimatedVisibility(
         visible = visible,
         modifier = modifier,
-        enter = expandVertically(tween(260, easing = FastOutSlowInEasing)) + fadeIn(tween(220, delayMillis = 40)),
-        exit = shrinkVertically(tween(210, easing = FastOutSlowInEasing)) + fadeOut(tween(140))
+        enter = sectionEnter,
+        exit = sectionExit
     ) {
+        Column { content() }
+    }
+}
+
+@Composable
+internal fun RevealSection(visibility: MutableTransitionState<Boolean>, content: @Composable () -> Unit) {
+    AnimatedVisibility(visibleState = visibility, enter = sectionEnter, exit = sectionExit) {
         Column { content() }
     }
 }
@@ -81,11 +95,11 @@ fun RevealSection(visible: Boolean, modifier: Modifier = Modifier, content: @Com
 // (first composition, scrolling back) is shown at once. `isNew` is read once, when the row enters.
 @Composable
 fun AppearOnAdd(isNew: Boolean, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
-    val state = remember { androidx.compose.animation.core.MutableTransitionState(!isNew).apply { targetState = true } }
+    val state = remember { MutableTransitionState(!isNew).apply { targetState = true } }
     AnimatedVisibility(
         visibleState = state,
         modifier = modifier,
-        enter = expandVertically(tween(260, easing = FastOutSlowInEasing)) + fadeIn(tween(220, delayMillis = 40))
+        enter = sectionEnter
     ) {
         Column { content() }
     }

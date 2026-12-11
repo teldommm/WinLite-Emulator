@@ -44,6 +44,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -63,6 +64,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.winlator.cmod.ui.theme.ThemedDialogSurface
 import com.winlator.cmod.ui.theme.WinZOverlayTheme
+import com.winlator.cmod.ui.theme.controlAccentColor
 import java.util.function.Consumer
 import com.winlator.cmod.ui.theme.WinZShapes
 import com.winlator.cmod.ui.theme.dividerColor
@@ -151,7 +153,7 @@ object ThemedAlertHost {
     }
 
     @JvmStatic
-    fun prompt(
+    fun searchPrompt(
         activity: AppCompatActivity,
         title: String,
         message: String,
@@ -159,7 +161,7 @@ object ThemedAlertHost {
         confirmLabel: String,
         onConfirm: Consumer<String>
     ) {
-        showPrompt(activity, title, message, initialValue, confirmLabel, onConfirm)
+        showPrompt(activity, title, message, initialValue, confirmLabel, onConfirm, search = true)
     }
 
     private fun showPrompt(
@@ -168,7 +170,8 @@ object ThemedAlertHost {
         message: String?,
         initialValue: String,
         confirmLabel: String,
-        onConfirm: Consumer<String>
+        onConfirm: Consumer<String>,
+        search: Boolean = false
     ) {
         showOverlay(activity, 340.dp) { dismiss ->
             var value by remember { mutableStateOf(initialValue) }
@@ -182,7 +185,10 @@ object ThemedAlertHost {
                     value = value,
                     onValueChange = { value = it },
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        cursorColor = if (search) controlAccentColor() else Color.Unspecified
+                    )
                 )
             }
             Spacer(Modifier.height(16.dp))

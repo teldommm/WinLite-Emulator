@@ -452,7 +452,7 @@ public class LibraryScreenController {
 
     private void promptArtworkSource(Shortcut shortcut) {
         String current = shortcut.getExtra(ArtworkRepository.EXTRA_SOURCE, "");
-        ThemedAlertHost.prompt(
+        ThemedAlertHost.searchPrompt(
                 activity,
                 "SteamGridDB source",
                 "Game name, steamgriddb.com game link or ID, steam:APPID, or a direct image URL (used as your cover).",

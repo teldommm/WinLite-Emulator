@@ -21,7 +21,7 @@ public final class NativeX11View extends XServerRendererView implements SurfaceH
     private int fpsLimit;
     private volatile float zoom = 1f;
     private int filterMode, postFXMode, stretchMode;
-    private float sharpness = .5f;
+    private float sharpness = .5f, effectStrength = .65f;
     private boolean paused, perfHint;
     private static final long VISUAL_READY = 1L;
     private static final long LSFG_ACTIVE = 4L;
@@ -442,7 +442,7 @@ public final class NativeX11View extends XServerRendererView implements SurfaceH
 
     private void applyVisualOptions() {
         if (handle == 0 || destroyed) return;
-        visualRevision = nativeVisualOptions(handle, filterMode, postFXMode, stretchMode, sharpness, perfHint,
+        visualRevision = nativeVisualOptions(handle, filterMode, postFXMode, stretchMode, sharpness, effectStrength, perfHint,
                     lsfgRequested, lsfgCachePath, lsfgMultiplier, lsfgTargetRate, lsfgFlowScale, lsfgRefresh);
     }
     public synchronized void setLsfgSettings(String cachePath, int multiplier, int targetRate, int flowScale) {
@@ -460,12 +460,11 @@ public final class NativeX11View extends XServerRendererView implements SurfaceH
         if (requested && !paused) post(lsfgCheck);
     }
     public synchronized void setOnLsfgRejected(Runnable callback) { lsfgRejected = callback; }
-    public synchronized void setFilterMode(int mode) {
-        filterMode = mode >= 0 && mode <= 6 ? mode : 2;
-        applyVisualOptions();
-    }
-    public synchronized void setPostFXMode(int mode) {
-        postFXMode = Math.max(0, Math.min(20, mode));
+    public synchronized void setGraphicsOptions(int filter, float sharpness, int effect, float strength) {
+        filterMode = filter;
+        this.sharpness = sharpness;
+        postFXMode = effect;
+        effectStrength = strength;
         applyVisualOptions();
     }
     public synchronized void setDisplayMode(int mode) {
@@ -477,16 +476,12 @@ public final class NativeX11View extends XServerRendererView implements SurfaceH
     }
     public boolean isIntegerScaling() { return stretchMode == 2; }
     public int getStretchMode() { return stretchMode; }
-    public synchronized void setSharpness(float value) {
-        sharpness = Float.isFinite(value) ? Math.max(0f, Math.min(1f, value)) : .5f;
-        applyVisualOptions();
-    }
     public synchronized void setPerfHintEnabled(boolean enabled) {
         perfHint = enabled;
         applyVisualOptions();
     }
     private static native long nativeVisualOptions(long handle, int filter, int postFX, int stretch,
-            float sharpness, boolean perfHint, boolean lsfg, String cachePath,
+            float sharpness, float effectStrength, boolean perfHint, boolean lsfg, String cachePath,
             int multiplier, int targetRate, int flowScale, float refreshRate);
     private static native long[] nativeVisualState(long handle);
     private static native int nativeFindWindow(long handle, String process);

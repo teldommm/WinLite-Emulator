@@ -1071,14 +1071,9 @@ private fun ShortcutCategoryV2(
                     }
                 }
                 SettingsDivider()
-                // Saved filterMode ids: 0 Bilinear, 1 Nearest, 2 SGSR, 3 SGSR+ (the former FSR mode),
-                // 4 Lanczos2, 5 Color Boost, 6 SGSR HQ. Mode 7 (NIS) was removed; the renderer
-                // remaps it to SGSR when it loads from old saved settings.
-                // Display order: SGSR+ between SGSR and SGSR HQ.
-                val filterIds = listOf(0, 1, 2, 3, 6, 4, 5)
-                val filters = listOf("Bilinear", "Nearest neighbor", "Snapdragon Super Resolution", "Snapdragon Super Resolution+", "Snapdragon Super Resolution HQ", "Lanczos 2 (16-tap)", "Color Boost")
-                SettingChoice(uiStr(R.string.ui_texture_filter), filters[filterIds.indexOf(s.filterMode).coerceAtLeast(0)], filters) {
-                    s.filterMode = filterIds[filters.indexOf(it).coerceAtLeast(0)]
+                val filters = listOf("Bilinear", "Nearest neighbor", "Snapdragon Super Resolution", "Snapdragon Super Resolution+", "Snapdragon Super Resolution HQ")
+                SettingChoice(uiStr(R.string.ui_texture_filter), filters.getOrElse(s.filterMode) { filters.first() }, filters) {
+                    s.filterMode = filters.indexOf(it)
                     s.saveRenderer()
                 }
             }

@@ -4,89 +4,71 @@
 #include <cmath>
 #include <stdexcept>
 
-#include "window_vert.h"
-#include "window_lanczos_frag.h"
-
-void VulkanRendererContext::createLanczosPipeline() {
-    if (lanczosPipeline != VK_NULL_HANDLE) return;
-
-    auto vert = makeShader(window_vert_code, sizeof(window_vert_code));
-    auto frag = makeShader(window_lanczos_frag_code, sizeof(window_lanczos_frag_code));
-
-    VkPipelineShaderStageCreateInfo stages[2]{};
-    stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-    stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
-    stages[0].module = vert;
-    stages[0].pName = "main";
-    stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-    stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
-    stages[1].module = frag;
-    stages[1].pName = "main";
-
-    VkPipelineVertexInputStateCreateInfo vi{};
-    vi.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
-
-    VkPipelineInputAssemblyStateCreateInfo ia{};
-    ia.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
-    ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP;
-
-    VkDynamicState dynStates[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
-    VkPipelineDynamicStateCreateInfo dyn{};
-    dyn.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
-    dyn.dynamicStateCount = 2;
-    dyn.pDynamicStates = dynStates;
-
-    VkPipelineViewportStateCreateInfo vp{};
-    vp.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
-    vp.viewportCount = 1;
-    vp.scissorCount = 1;
-
-    VkPipelineRasterizationStateCreateInfo rast{};
-    rast.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
-    rast.polygonMode = VK_POLYGON_MODE_FILL;
-    rast.lineWidth = 1.0f;
-    rast.cullMode = VK_CULL_MODE_NONE;
-    rast.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
-
-    VkPipelineMultisampleStateCreateInfo ms{};
-    ms.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
-    ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
-
-    VkPipelineColorBlendAttachmentState ba{};
-    ba.colorWriteMask = 0xF;
-    ba.blendEnable = VK_FALSE;
-
-    VkPipelineColorBlendStateCreateInfo blend{};
-    blend.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
-    blend.attachmentCount = 1;
-    blend.pAttachments = &ba;
-
-    VkGraphicsPipelineCreateInfo pi{};
-    pi.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
-    pi.stageCount = 2;
-    pi.pStages = stages;
-    pi.pVertexInputState = &vi;
-    pi.pInputAssemblyState = &ia;
-    pi.pViewportState = &vp;
-    pi.pRasterizationState = &rast;
-    pi.pMultisampleState = &ms;
-    pi.pColorBlendState = &blend;
-    pi.pDynamicState = &dyn;
-    pi.layout = pipeLayout;
-    pi.renderPass = renderPass;
-    pi.subpass = 0;
-
-    VkResult result = vk_.CreateGraphicsPipelines(
-        device, VK_NULL_HANDLE, 1, &pi, nullptr, &lanczosPipeline);
-
-    vk_.DestroyShaderModule(device, frag, nullptr);
-    vk_.DestroyShaderModule(device, vert, nullptr);
-
-    if (result != VK_SUCCESS) {
-        lanczosPipeline = VK_NULL_HANDLE;
-        throw std::runtime_error("lanczos_pipeline");
+bool VulkanRendererContext::needsPostFXPass() const {
+    if (effectStrength <= 0.f) return false;
+    switch (postFXMode) {
+        case 2: case 4: case 7: case 9: case 10: case 15:
+            return true;
+        default:
+            return false;
     }
-    RLOG("createLanczosPipeline: done");
+}
+
+void VulkanRendererContext::preparePostFXTarget() {
+    auto& target = postFXTargets[currentFrame];
+    if (target.descriptor != VK_NULL_HANDLE) return;
+    try {
+        createPostFXPipeline();
+        if (postFXRenderPass == VK_NULL_HANDLE)
+            postFXRenderPass = createColorRenderPass(VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                                                     VK_ATTACHMENT_LOAD_OP_CLEAR);
+        if (postFXSampler == VK_NULL_HANDLE) postFXSampler = createSampler(VK_FILTER_LINEAR);
+        if (postFXPool == VK_NULL_HANDLE) {
+            VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, MAX_FRAMES_IN_FLIGHT};
+            VkDescriptorPoolCreateInfo info{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+            info.maxSets = MAX_FRAMES_IN_FLIGHT;
+            info.poolSizeCount = 1;
+            info.pPoolSizes = &size;
+            if (vk_.CreateDescriptorPool(device, &info, nullptr, &postFXPool) != VK_SUCCESS)
+                throw std::runtime_error("post-effect descriptor pool");
+        }
+
+        createColorTarget(target.color, postFXRenderPass,
+            VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+        VkDescriptorSetAllocateInfo alloc{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+        alloc.descriptorPool = postFXPool;
+        alloc.descriptorSetCount = 1;
+        alloc.pSetLayouts = &dsLayout;
+        VkDescriptorSet descriptor = VK_NULL_HANDLE;
+        if (vk_.AllocateDescriptorSets(device, &alloc, &descriptor) != VK_SUCCESS)
+            throw std::runtime_error("post-effect descriptor");
+        VkDescriptorImageInfo image{postFXSampler, target.color.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+        write.dstSet = descriptor;
+        write.descriptorCount = 1;
+        write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        write.pImageInfo = &image;
+        vk_.UpdateDescriptorSets(device, 1, &write, 0, nullptr);
+        target.descriptor = descriptor;
+    } catch (const std::exception& error) {
+        destroyColorTarget(target.color);
+        postFXTargetError = true;
+        RLOG_E("Vulkan post-effect pass unavailable: %s", error.what());
+    }
+}
+
+void VulkanRendererContext::destroyPostFXTargets() {
+    if (postFXPool != VK_NULL_HANDLE) vk_.DestroyDescriptorPool(device, postFXPool, nullptr);
+    postFXPool = VK_NULL_HANDLE;
+    for (auto& target : postFXTargets) {
+        destroyColorTarget(target.color);
+        target.descriptor = VK_NULL_HANDLE;
+    }
+    if (postFXSampler != VK_NULL_HANDLE) vk_.DestroySampler(device, postFXSampler, nullptr);
+    postFXSampler = VK_NULL_HANDLE;
+    if (postFXRenderPass != VK_NULL_HANDLE) vk_.DestroyRenderPass(device, postFXRenderPass, nullptr);
+    postFXRenderPass = VK_NULL_HANDLE;
+    postFXTargetError = false;
 }
 
 void VulkanRendererContext::recordCmdBuf(VkCommandBuffer cb, uint32_t imgIdx,
@@ -204,33 +186,33 @@ void VulkanRendererContext::recordCmdBuf(VkCommandBuffer cb, uint32_t imgIdx,
 
     const bool useSgsr = filterMode == 2 && sgsrPipeline != VK_NULL_HANDLE;
     const bool useSgsrPlus = filterMode == 3 && sgsrPlusPipeline != VK_NULL_HANDLE;
-    const bool useSgsrHq = filterMode == 6 && sgsrHqPipeline != VK_NULL_HANDLE;
-    const bool useLanczos = filterMode == 4 && lanczosPipeline != VK_NULL_HANDLE;
-    const bool useColorBoost = filterMode == 5 && postfxPipeline != VK_NULL_HANDLE;
-    const bool usePostFX = postFXMode > 0 && postfxPipeline != VK_NULL_HANDLE;
-    const bool useStretch = stretchMode == 1 && stretchPipeline != VK_NULL_HANDLE;
+    const bool useSgsrHq = filterMode == 4 && sgsrHqPipeline != VK_NULL_HANDLE;
+    const auto& postTarget = postFXTargets[currentFrame];
+    const bool usePostPass = !postFXTargetError && needsPostFXPass() &&
+        postTarget.descriptor != VK_NULL_HANDLE;
+    const int inlineEffect = usePostPass || effectStrength <= 0.f ? 0 : postFXMode;
+    const bool useStretch = stretchMode == 1 && stretchPipeline != VK_NULL_HANDLE &&
+        !usePostPass && inlineEffect == 0;
 
     VkPipeline activePipeline = useSgsr ? sgsrPipeline
                               : useSgsrPlus ? sgsrPlusPipeline
                               : useSgsrHq ? sgsrHqPipeline
-                              : useLanczos ? lanczosPipeline
-                              : useColorBoost ? postfxPipeline
-                              : usePostFX ? postfxPipeline
                               : useStretch ? stretchPipeline
                               : (opaquePipeline != VK_NULL_HANDLE ? opaquePipeline : pipeline);
+    const VkRenderPass outputPass = useFrameGeneration ? frameGenRenderPass : renderPass;
+    const VkFramebuffer outputFramebuffer = useFrameGeneration
+        ? frameGenTargets[currentFrame].framebuffer : swapchainFBs[imgIdx];
     VkRenderPassBeginInfo rpi{};
     rpi.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
-    rpi.renderPass = useFrameGeneration ? frameGenRenderPass : renderPass;
-    rpi.framebuffer = useFrameGeneration
-        ? frameGenTargets[currentFrame].framebuffer
-        : swapchainFBs[imgIdx];
+    rpi.renderPass = usePostPass ? postFXRenderPass : outputPass;
+    rpi.framebuffer = usePostPass ? postTarget.color.framebuffer : outputFramebuffer;
     rpi.renderArea = {{0, 0}, swapchainExt};
     VkClearValue clear = {{{0.0f, 0.0f, 0.0f, 1.0f}}};
     rpi.clearValueCount = 1;
     rpi.pClearValues = &clear;
 #ifdef LUDASHI_NATIVE_X11
-    const bool useOpaque = !useSgsr && !useSgsrPlus && !useSgsrHq && !useLanczos && !useColorBoost &&
-        !usePostFX && !useStretch && opaquePipeline != VK_NULL_HANDLE && activePipeline == opaquePipeline;
+    const bool useOpaque = !usePostPass && inlineEffect == 0 &&
+        opaquePipeline != VK_NULL_HANDLE && activePipeline == opaquePipeline;
     if (!useFrameGeneration && useOpaque && nativeNoClearPass != VK_NULL_HANDLE && draws.size() == 1 &&
         draws[0].img != VK_NULL_HANDLE && draws[0].ds != VK_NULL_HANDLE &&
         cw > 0.f && ch > 0.f && sx > 0.f && sy > 0.f &&
@@ -265,6 +247,8 @@ void VulkanRendererContext::recordCmdBuf(VkCommandBuffer cb, uint32_t imgIdx,
             throw std::runtime_error("begin native secondary");
     };
     vk_.CmdBeginRenderPass(cb, &rpi, splitCursor ? VK_SUBPASS_CONTENTS_SECONDARY_COMMAND_BUFFERS : VK_SUBPASS_CONTENTS_INLINE);
+#else
+    vk_.CmdBeginRenderPass(cb, &rpi, VK_SUBPASS_CONTENTS_INLINE);
 #endif
 
     VkViewport viewport{0, 0, (float)swapchainExt.width, (float)swapchainExt.height, 0, 1};
@@ -294,11 +278,8 @@ void VulkanRendererContext::recordCmdBuf(VkCommandBuffer cb, uint32_t imgIdx,
 
         if (useSgsr || useSgsrHq) {
             WindowPushConstantsSGSR pc{};
-            if (useStretch) { pc.ndcX0 = -1.0f; pc.ndcX1 = 1.0f; }
-            else {
-                pc.ndcX0 = (ox + (float)d.x * sx) / cw * 2.0f - 1.0f;
-                pc.ndcX1 = (ox + (float)(d.x + d.w) * sx) / cw * 2.0f - 1.0f;
-            }
+            pc.ndcX0 = (ox + (float)d.x * sx) / cw * 2.0f - 1.0f;
+            pc.ndcX1 = (ox + (float)(d.x + d.w) * sx) / cw * 2.0f - 1.0f;
             pc.ndcY0 = (oy + (float)d.y * sy) / ch * 2.0f - 1.0f;
             pc.ndcY1 = (oy + (float)(d.y + d.h) * sy) / ch * 2.0f - 1.0f;
             pc.useTexAlpha = 0;
@@ -308,21 +289,18 @@ void VulkanRendererContext::recordCmdBuf(VkCommandBuffer cb, uint32_t imgIdx,
             pc.invSrcH = 1.0f / srcH;
             pc.srcW = srcW;
             pc.srcH = srcH;
-            pc.effectId = postFXMode;
-            pc.resW = 0.0f;
+            pc.effectId = inlineEffect;
+            pc.effectStrength = effectStrength;
             pc.sharpness = sharpness;
             pc.cosR = rotCosR;
             pc.sinR = rotSinR;
             vk_.CmdPushConstants(cb, pipeLayout,
                 VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                 0, sizeof(pc), &pc);
-        } else if (useSgsrPlus || useLanczos) {
+        } else if (useSgsrPlus) {
             WindowPushConstantsSgsrPlus pc{};
-            if (useStretch) { pc.ndcX0 = -1.0f; pc.ndcX1 = 1.0f; }
-            else {
-                pc.ndcX0 = (ox + (float)d.x * sx) / cw * 2.0f - 1.0f;
-                pc.ndcX1 = (ox + (float)(d.x + d.w) * sx) / cw * 2.0f - 1.0f;
-            }
+            pc.ndcX0 = (ox + (float)d.x * sx) / cw * 2.0f - 1.0f;
+            pc.ndcX1 = (ox + (float)(d.x + d.w) * sx) / cw * 2.0f - 1.0f;
             pc.ndcY0 = (oy + (float)d.y * sy) / ch * 2.0f - 1.0f;
             pc.ndcY1 = (oy + (float)(d.y + d.h) * sy) / ch * 2.0f - 1.0f;
             pc.useTexAlpha = 0;
@@ -332,24 +310,9 @@ void VulkanRendererContext::recordCmdBuf(VkCommandBuffer cb, uint32_t imgIdx,
                                        (float)swapchainExt.width);
             pc.outH = std::max(1.0f, std::abs(pc.ndcY1 - pc.ndcY0) * 0.5f *
                                        (float)swapchainExt.height);
-            pc.effectId = postFXMode;
+            pc.effectId = inlineEffect;
+            pc.effectStrength = effectStrength;
             pc.sharpness = sharpness;
-            pc.cosR = rotCosR;
-            pc.sinR = rotSinR;
-            vk_.CmdPushConstants(cb, pipeLayout,
-                VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-                0, sizeof(pc), &pc);
-        } else if (useColorBoost || usePostFX) {
-            WindowPushConstantsPostFX pc{};
-            pc.ndcX0 = (ox + (float)d.x * sx) / cw * 2.0f - 1.0f;
-            pc.ndcY0 = (oy + (float)d.y * sy) / ch * 2.0f - 1.0f;
-            pc.ndcX1 = (ox + (float)(d.x + d.w) * sx) / cw * 2.0f - 1.0f;
-            pc.ndcY1 = (oy + (float)(d.y + d.h) * sy) / ch * 2.0f - 1.0f;
-            pc.effectId = useColorBoost ? 21 : postFXMode;
-            pc.postFxId = useColorBoost ? postFXMode : 0;
-            pc.sharpness = sharpness;
-            pc.resW = (float)std::max(d.w, 1);
-            pc.resH = (float)std::max(d.h, 1);
             pc.cosR = rotCosR;
             pc.sinR = rotSinR;
             vk_.CmdPushConstants(cb, pipeLayout,
@@ -357,11 +320,10 @@ void VulkanRendererContext::recordCmdBuf(VkCommandBuffer cb, uint32_t imgIdx,
                 0, sizeof(pc), &pc);
         } else if (useStretch) {
             WindowPushConstantsStretch pc{};
-            pc.ndcX0 = -1.0f;
-            pc.ndcX1 = 1.0f;
-            pc.ndcY0 = (oy + (float)d.y * sy) / ch * 2.0f - 1.0f;
-            pc.ndcY1 = (oy + (float)(d.y + d.h) * sy) / ch * 2.0f - 1.0f;
-            pc.useTexAlpha = 0;
+            pc.ndcX0 = -1.f;
+            pc.ndcX1 = 1.f;
+            pc.ndcY0 = (oy + float(d.y) * sy) / ch * 2.f - 1.f;
+            pc.ndcY1 = (oy + float(d.y + d.h) * sy) / ch * 2.f - 1.f;
             pc.strength = stretchStrength;
             pc.profile = stretchProfile;
             pc.cosR = rotCosR;
@@ -371,6 +333,8 @@ void VulkanRendererContext::recordCmdBuf(VkCommandBuffer cb, uint32_t imgIdx,
                 0, sizeof(pc), &pc);
         } else {
             WindowPushConstants pc{};
+            pc.effectId = inlineEffect;
+            pc.effectStrength = effectStrength;
             pc.ndcX0 = (ox + (float)d.x * sx) / cw * 2.0f - 1.0f;
             pc.ndcY0 = (oy + (float)d.y * sy) / ch * 2.0f - 1.0f;
             pc.ndcX1 = (ox + (float)(d.x + d.w) * sx) / cw * 2.0f - 1.0f;
@@ -394,6 +358,41 @@ void VulkanRendererContext::recordCmdBuf(VkCommandBuffer cb, uint32_t imgIdx,
         vk_.CmdExecuteCommands(cb, 1, &nativeSceneCommand);
     }
 #endif
+    if (usePostPass) {
+        vk_.CmdEndRenderPass(cb);
+        transition(cb, postTarget.color.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+            VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+
+        rpi.renderPass = outputPass;
+        rpi.framebuffer = outputFramebuffer;
+        vk_.CmdBeginRenderPass(cb, &rpi, VK_SUBPASS_CONTENTS_INLINE);
+        vk_.CmdSetViewport(cb, 0, 1, &viewport);
+        vk_.CmdSetScissor(cb, 0, 1, &scissor);
+        if (scissor.extent.width && scissor.extent.height) {
+            WindowPushConstantsPostFX pc{};
+            pc.ndcX0 = pc.ndcY0 = -1.f;
+            pc.ndcX1 = pc.ndcY1 = 1.f;
+            pc.effectId = postFXMode;
+            pc.strength = effectStrength;
+            pc.resW = rotSinR == 0.f ? viewport.width : viewport.height;
+            pc.resH = rotSinR == 0.f ? viewport.height : viewport.width;
+            pc.sampleMinX = (scissor.offset.x + .5f) / viewport.width;
+            pc.sampleMinY = (scissor.offset.y + .5f) / viewport.height;
+            pc.sampleMaxX = (scissor.offset.x + scissor.extent.width - .5f) / viewport.width;
+            pc.sampleMaxY = (scissor.offset.y + scissor.extent.height - .5f) / viewport.height;
+            pc.cosR = rotCosR;
+            pc.sinR = rotSinR;
+            vk_.CmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, postfxPipeline);
+            vk_.CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeLayout,
+                                     0, 1, &postTarget.descriptor, 0, nullptr);
+            vk_.CmdPushConstants(cb, pipeLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                                 0, sizeof(pc), &pc);
+            vk_.CmdDraw(cb, 4, 1, 0, 0);
+        }
+    }
+
     if (cursorDrawn) {
 #ifdef LUDASHI_NATIVE_X11
         if (splitCursor) {
@@ -405,8 +404,8 @@ void VulkanRendererContext::recordCmdBuf(VkCommandBuffer cb, uint32_t imgIdx,
         vk_.CmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
         vk_.CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeLayout,
                                   0, 1, &cursorDS, 0, nullptr);
-        float cx = (float)std::max(0, (int)ptrX - curHotX);
-        float cy = (float)std::max(0, (int)ptrY - curHotY);
+        const float cx = std::max(0.f, float(ptrX - curHotX));
+        const float cy = std::max(0.f, float(ptrY - curHotY));
         WindowPushConstants pc{};
         pc.ndcX0 = (ox + cx * sx) / cw * 2.0f - 1.0f;
         pc.ndcY0 = (oy + cy * sy) / ch * 2.0f - 1.0f;
@@ -432,7 +431,11 @@ void VulkanRendererContext::recordCmdBuf(VkCommandBuffer cb, uint32_t imgIdx,
     vk_.CmdEndRenderPass(cb);
 
     if (useFrameGeneration) {
-        FrameGenTarget& realTarget = frameGenTargets[currentFrame];
+        ColorTarget& realTarget = frameGenTargets[currentFrame];
+        transition(cb, realTarget.image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
+            VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_SHADER_READ_BIT,
+            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+            VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
         processFrameGeneration(cb, realTarget.image, generatedCount);
         if (frameGenSwapchainStorage && generatedCount > 0) {
             generateFrameGeneration(cb, 0, imgIdx, swapchainImages[imgIdx], swapchainViews[imgIdx]);
@@ -440,11 +443,11 @@ void VulkanRendererContext::recordCmdBuf(VkCommandBuffer cb, uint32_t imgIdx,
         } else {
             for (uint32_t generation = 0; generation < generatedCount; generation++) {
                 const uint32_t targetIndex = MAX_FRAMES_IN_FLIGHT + generation;
-                FrameGenTarget& generatedTarget = frameGenTargets[targetIndex];
+                ColorTarget& generatedTarget = frameGenTargets[targetIndex];
                 generateFrameGeneration(cb, generation, targetIndex,
                                         generatedTarget.image, generatedTarget.view);
             }
-            const FrameGenTarget& firstOutput = generatedCount > 0
+            const ColorTarget& firstOutput = generatedCount > 0
                 ? frameGenTargets[MAX_FRAMES_IN_FLIGHT]
                 : realTarget;
             if (generatedCount > 0)

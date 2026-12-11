@@ -67,7 +67,7 @@ struct NativeAHBMetrics {
 struct NativeVisualOptions {
     bool perfHint{};
     int filter{}, postFX{}, stretch{};
-    float sharpness{.5f};
+    float sharpness{.5f}, effectStrength{.65f};
     bool frameGen{};
     std::string frameGenCachePath;
     int multiplier{2}, targetRate{-1}, flowScale{70};

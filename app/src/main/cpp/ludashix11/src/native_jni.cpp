@@ -260,13 +260,14 @@ extern "C" JNIEXPORT jstring JNICALL JNI_NAME(nativeError)(JNIEnv* env, jclass, 
     return env->NewStringUTF(message.c_str());
 }
 extern "C" JNIEXPORT jlong JNICALL JNI_NAME(nativeVisualOptions)(JNIEnv* env, jclass, jlong handle,
-        jint filter, jint postFX, jint stretch, jfloat sharpness, jboolean perfHint, jboolean frameGen,
+        jint filter, jint postFX, jint stretch, jfloat sharpness, jfloat effectStrength, jboolean perfHint, jboolean frameGen,
         jstring cachePath,
         jint multiplier, jint targetRate, jint flowScale, jfloat refresh) {
     auto server = session(handle); if (!server) return 0;
     ludashi::x11::NativeVisualOptions options;
     options.perfHint = perfHint == JNI_TRUE;
     options.filter = filter; options.postFX = postFX; options.stretch = stretch; options.sharpness = sharpness;
+    options.effectStrength = effectStrength;
     if (frameGen == JNI_TRUE && cachePath) {
         JavaString path(env, cachePath);
         if (!path.text) return 0;

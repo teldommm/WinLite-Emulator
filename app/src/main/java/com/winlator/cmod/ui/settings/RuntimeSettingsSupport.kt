@@ -406,9 +406,6 @@ internal fun writeConfig(config: String?, key: String, value: String, separator:
 internal fun normalizeResolution(value: String): String =
     value.replace(Regex("\\s*\\(.*\\)$"), "").trim()
 
-private fun settingDisplayLabel(value: String): String =
-    if (value == "Lanczos 2 (16-tap)") "Lanczos 2" else value
-
 // The screens pass these three labels in English on purpose: they also act as keys here
 // (settingChoiceEntries / settingChoiceSelected / the wallpaper preview). Only what is shown is
 // taken from resources; every other label arrives already localized.
@@ -509,7 +506,7 @@ internal fun SettingChoice(
                     Column(Modifier.weight(1f)) {
                         Text(displayLabel, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text(
-                            settingDisplayLabel(displaySelected),
+                            displaySelected,
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Medium,
                             maxLines = 1,
@@ -532,7 +529,7 @@ internal fun SettingChoice(
                     DropdownMenuItem(
                         text = {
                             Text(
-                                settingDisplayLabel(value),
+                                value,
                                 color = if (isSelected) accent else MaterialTheme.colorScheme.onSurface,
                                 fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
                                 maxLines = 2,

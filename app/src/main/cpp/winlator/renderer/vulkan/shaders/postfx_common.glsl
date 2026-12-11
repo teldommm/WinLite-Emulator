@@ -1,53 +1,99 @@
-// PostFX effects 1..4 (DLS, CRT, HDR, Natural), shared by every shader that applies the graphics
-// panel's effect: the single-pass upscalers (SGSR, SGSR+, SGSR HQ, Lanczos) run it on their
-// output, window_postfx on the plain blit and on top of ColorBoost. Each function takes the
-// colour to work on; the neighbourhood taps read the source texture. Include after texSampler is
-// declared (needs GL_GOOGLE_include_directive). texel = one source pixel in UV.
-//
-// doSharpen: DLS's unsharp mask is applied only when nothing else in the pass already sharpens
-// (the plain blit). Under an upscaler or ColorBoost, which sharpen with the same slider, it is
-// false and DLS only does its contrast / saturation lift - otherwise the slider acts twice.
-
-vec3 applyDLS(vec3 center, vec2 uv, vec2 texel, float sharp, bool doSharpen) {
-    float SAT   = 1.0 + sharp * 0.20;
-    float CON   = 1.0 + sharp * 0.12;
-    vec3 c = clamp((center - 0.5) * CON + 0.5, 0.0, 1.0);
-    float gray = dot(c, vec3(0.299, 0.587, 0.114));
-    c = mix(vec3(gray), c, SAT);
-    if (!doSharpen) return c;
-
-    float SHARP = sharp * 1.2;
-    vec3 blur = (texture(texSampler, uv + vec2( 0.0,    -texel.y)).rgb
-               + texture(texSampler, uv + vec2( 0.0,     texel.y)).rgb
-               + texture(texSampler, uv + vec2(-texel.x,  0.0   )).rgb
-               + texture(texSampler, uv + vec2( texel.x,  0.0   )).rgb) * 0.25;
-    return clamp(c + (center - blur) * SHARP, 0.0, 1.0);
+float luma(vec3 c) {
+    return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
-vec3 applyCRT(vec3 center, vec2 uv) {
-    const float CA = 1.0025;
-    float r = texture(texSampler, (uv - 0.5) * CA + 0.5).r;
-    float b = texture(texSampler, (uv - 0.5) / CA + 0.5).b;
-    vec3 fc  = vec3(r, center.g, b);
-    float sx = abs(sin(uv.x * 1024.0) * 0.5 * 0.125);
-    float sy = abs(sin(uv.y * 1024.0) * 0.5 * 0.375);
-    return mix(fc, vec3(0.0), sx + sy);
+vec3 adjustSaturation(vec3 c, float amount) {
+    float y = luma(c);
+    return clamp(mix(vec3(y), c, amount), 0.0, 1.0);
 }
 
-vec3 applyHDR(vec3 center, vec2 uv, vec2 texel) {
-    const float r1 = 0.793, r2 = 0.870;
-    vec3 b1 = vec3(0.0), b2 = vec3(0.0);
-    vec2 offs[8] = vec2[](
-        vec2( 1.5, -1.5), vec2(-1.5, -1.5), vec2( 1.5,  1.5), vec2(-1.5,  1.5),
-        vec2( 0.0, -2.5), vec2( 0.0,  2.5), vec2(-2.5,  0.0), vec2( 2.5,  0.0)
+vec3 adjustContrast(vec3 c, float amount) {
+    return clamp((c - 0.5) * amount + 0.5, 0.0, 1.0);
+}
+
+vec3 acesTonemap(vec3 c) {
+    c = max(c, vec3(0.0));
+    const float a = 2.51;
+    const float b = 0.03;
+    const float d = 0.59;
+    const float e = 0.14;
+    const float f = 2.43;
+    return clamp((c * (a * c + b)) / (c * (f * c + d) + e), 0.0, 1.0);
+}
+
+vec3 applyVibrance(vec3 color, float strength) {
+    vec3 c = color;
+    float hi = max(c.r, max(c.g, c.b));
+    float lo = min(c.r, min(c.g, c.b));
+    float saturation = hi - lo;
+    float amount = mix(0.08, 0.42, clamp(strength, 0.0, 1.0));
+    float gain = 1.0 + amount * (1.0 - saturation);
+    return adjustSaturation(c, gain);
+}
+
+vec3 applyCurves(vec3 color, float strength) {
+    vec3 c = color;
+    vec3 sCurve = c * c * (3.0 - 2.0 * c);
+    float amount = mix(0.18, 0.78, clamp(strength, 0.0, 1.0));
+    return clamp(mix(c, sCurve, amount), 0.0, 1.0);
+}
+
+vec3 applyTechnicolor(vec3 color, float strength) {
+    vec3 c = color;
+    vec3 warm = vec3(
+        c.r * 1.10 + c.g * 0.04 - c.b * 0.03,
+        c.g * 1.04 + c.r * 0.02,
+        c.b * 0.92 + c.g * 0.05
     );
-    for (int i = 0; i < 8; i++) {
-        b1 += texture(texSampler, uv + offs[i] * r1 * texel).rgb;
-        b2 += texture(texSampler, uv + offs[i] * r2 * texel).rgb;
-    }
-    b1 *= 0.005; b2 *= 0.010;
-    vec3 hdr = (center + (b2 - b1)) * (r2 - r1);
-    return clamp(pow(abs(hdr + center), vec3(1.30)) + hdr, 0.0, 1.0);
+    warm = clamp((warm - 0.5) * 1.06 + 0.5, 0.0, 1.0);
+    float amount = mix(0.20, 0.72, clamp(strength, 0.0, 1.0));
+    return mix(c, warm, amount);
+}
+
+vec3 applyLevels(vec3 color, float strength) {
+    vec3 c = color;
+    float s = clamp(strength, 0.0, 1.0);
+    float blackPoint = mix(0.012, 0.055, s);
+    float whitePoint = mix(0.992, 0.955, s);
+    vec3 leveled = clamp((c - blackPoint) / max(whitePoint - blackPoint, 1e-3), 0.0, 1.0);
+    float gamma = mix(1.0, 0.94, s);
+    return pow(leveled, vec3(gamma));
+}
+
+vec3 applyCinematicProfile(vec3 color, float strength) {
+    float s = clamp(strength, 0.0, 1.0);
+    vec3 base = color;
+    vec3 film = acesTonemap(base * mix(1.03, 1.22, s));
+    vec3 c = mix(base, film, mix(0.40, 0.78, s));
+    float y = luma(c);
+    float shadows = 1.0 - smoothstep(0.12, 0.55, y);
+    float highlights = smoothstep(0.45, 0.90, y);
+    c += vec3(-0.018, 0.007, 0.025) * shadows * s;
+    c += vec3(0.028, 0.010, -0.014) * highlights * s;
+    c = adjustSaturation(c, mix(0.98, 1.10, s));
+    c = adjustContrast(c, mix(1.02, 1.09, s));
+    return clamp(c, 0.0, 1.0);
+}
+
+vec3 applyVividProfile(vec3 color, float strength) {
+    float s = clamp(strength, 0.0, 1.0);
+    vec3 c = color;
+    float blackPoint = mix(0.008, 0.030, s);
+    float whitePoint = mix(0.995, 0.970, s);
+    c = clamp((c - blackPoint) / max(whitePoint - blackPoint, 1e-3), 0.0, 1.0);
+    c = adjustContrast(c, mix(1.05, 1.16, s));
+    c = adjustSaturation(c, mix(1.13, 1.34, s));
+    c = pow(c, vec3(mix(0.98, 0.91, s)));
+    return clamp(c, 0.0, 1.0);
+}
+
+vec3 applyFilmicProfile(vec3 color, float strength) {
+    float s = clamp(strength, 0.0, 1.0);
+    vec3 base = color;
+    vec3 film = acesTonemap(base * mix(1.02, 1.28, s));
+    film = adjustContrast(film, mix(1.01, 1.08, s));
+    film = adjustSaturation(film, mix(1.00, 1.08, s));
+    return clamp(mix(base, film, mix(0.42, 0.86, s)), 0.0, 1.0);
 }
 
 vec3 applyNatural(vec3 c) {
@@ -62,11 +108,20 @@ vec3 applyNatural(vec3 c) {
     return clamp(t * toRGB, 0.0, 1.0);
 }
 
-// Any other id (0, or a window_postfx-only effect) leaves rgb as it is.
-vec3 applyPostFXEffect(int id, vec3 rgb, vec2 uv, vec2 texel, float sharp, bool doSharpen) {
-    if      (id == 1) return applyDLS    (rgb, uv, texel, sharp, doSharpen);
-    else if (id == 2) return applyCRT    (rgb, uv);
-    else if (id == 3) return applyHDR    (rgb, uv, texel);
-    else if (id == 4) return applyNatural(rgb);
-    return rgb;
+vec3 applyColorEffect(int id, vec3 color, float strength) {
+    if (id == 0 || strength <= 0.0) return color;
+    vec3 styled = color;
+    switch (id) {
+        case 1:  styled = adjustSaturation(adjustContrast(color, 1.12), 1.20); break;
+        case 3:  styled = applyNatural(color); break;
+        case 5:  styled = applyCinematicProfile(color, strength); break;
+        case 6:  styled = applyVividProfile(color, strength); break;
+        case 8:  styled = applyFilmicProfile(color, strength); break;
+        case 11: styled = applyVibrance(color, strength); break;
+        case 12: styled = applyCurves(color, strength); break;
+        case 13: styled = applyTechnicolor(color, strength); break;
+        case 14: styled = applyLevels(color, strength); break;
+        default: return color;
+    }
+    return mix(color, styled, strength);
 }

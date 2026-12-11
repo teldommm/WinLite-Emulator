@@ -119,10 +119,9 @@ void NativeScreen::UpdateCursor(const sp<NativeDrawable>& image, s16 x, s16 y) {
     PostInvalidate();
 }
 u64 NativeScreen::SetVisualOptions(NativeVisualOptions options) {
-    if (options.filter < 0 || options.filter > 6) options.filter = 2;
-    options.postFX = std::clamp(options.postFX, 0, 20);
     options.stretch = std::clamp(options.stretch, 0, 2);
     options.sharpness = std::isfinite(options.sharpness) ? std::clamp(options.sharpness, 0.f, 1.f) : .5f;
+    options.effectStrength = std::isfinite(options.effectStrength) ? std::clamp(options.effectStrength, 0.f, 1.f) : .65f;
     options.multiplier = std::clamp(options.multiplier, 2, 4);
     options.targetRate = std::clamp(options.targetRate, -1, 1000);
     options.flowScale = std::clamp(options.flowScale, 25, 100);

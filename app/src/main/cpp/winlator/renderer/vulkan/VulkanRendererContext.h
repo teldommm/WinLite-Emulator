@@ -136,41 +136,53 @@ static constexpr uint32_t MAX_FRAMEGEN_TARGETS =
 
 struct VkrLsfg;
 
-struct WindowPushConstants      { float ndcX0, ndcY0, ndcX1, ndcY1; int useTexAlpha;
-                                  float _pad[7];
-                                  float cosR = 1.f, sinR = 0.f; };
-struct WindowPushConstantsSGSR  { float ndcX0, ndcY0, ndcX1, ndcY1; int useTexAlpha;
-                                  float invSrcW, invSrcH, srcW, srcH;
-                                  int   effectId;
-                                  float resW;
-                                  float sharpness;
-                                  float cosR = 1.f, sinR = 0.f; };
-struct WindowPushConstantsStretch { float ndcX0, ndcY0, ndcX1, ndcY1; int useTexAlpha; float strength; float profile;
-                                  float _pad[5];
-                                  float cosR = 1.f, sinR = 0.f; };
+struct WindowPushConstants {
+    float ndcX0, ndcY0, ndcX1, ndcY1;
+    int useTexAlpha, effectId;
+    float effectStrength, padding[5];
+    float cosR = 1.f, sinR = 0.f;
+};
 
-struct WindowPushConstantsSgsrPlus  { float ndcX0, ndcY0, ndcX1, ndcY1; int useTexAlpha;
-                                  float srcW, srcH, outW, outH;
-                                  int   effectId;
-                                  float sharpness;
-                                  float _pad0;
-                                  float cosR = 1.f, sinR = 0.f; };
+struct WindowPushConstantsSGSR {
+    float ndcX0, ndcY0, ndcX1, ndcY1;
+    int useTexAlpha;
+    float invSrcW, invSrcH, srcW, srcH;
+    int effectId;
+    float effectStrength, sharpness;
+    float cosR = 1.f, sinR = 0.f;
+};
 
-struct WindowPushConstantsPostFX  { float ndcX0, ndcY0, ndcX1, ndcY1;
-                                    int   effectId;
-                                    float sharpness;
-                                    float resW, resH;
-                                    int postFxId;
-                                    float _pad[3];
-                                    float cosR = 1.f, sinR = 0.f; };
+struct WindowPushConstantsSgsrPlus {
+    float ndcX0, ndcY0, ndcX1, ndcY1;
+    int useTexAlpha;
+    float srcW, srcH, outW, outH;
+    int effectId;
+    float sharpness, effectStrength;
+    float cosR = 1.f, sinR = 0.f;
+};
 
-static_assert(offsetof(WindowPushConstants,       cosR) == 48, "cosR offset must match window_vert.txt layout(offset=48)");
-static_assert(offsetof(WindowPushConstantsSGSR,   cosR) == 48, "cosR offset must match window_vert.txt layout(offset=48)");
-static_assert(offsetof(WindowPushConstantsStretch,cosR) == 48, "cosR offset must match window_vert.txt layout(offset=48)");
-static_assert(offsetof(WindowPushConstantsSgsrPlus,   cosR) == 48, "cosR offset must match window_vert.txt layout(offset=48)");
-static_assert(sizeof(WindowPushConstantsSgsrPlus) == sizeof(WindowPushConstantsSGSR), "FSR1 push constants must fit the shared pipeline layout range");
-static_assert(offsetof(WindowPushConstantsPostFX, postFxId) == 32);
-static_assert(offsetof(WindowPushConstantsPostFX, cosR) == 48, "cosR offset must match window_vert.txt layout(offset=48)");
+struct WindowPushConstantsStretch {
+    float ndcX0, ndcY0, ndcX1, ndcY1;
+    int useTexAlpha;
+    float strength, profile, padding[5];
+    float cosR = 1.f, sinR = 0.f;
+};
+
+struct WindowPushConstantsPostFX {
+    float ndcX0, ndcY0, ndcX1, ndcY1;
+    int effectId;
+    float strength, resW, resH;
+    float sampleMinX, sampleMinY, sampleMaxX, sampleMaxY;
+    float cosR = 1.f, sinR = 0.f;
+};
+
+static_assert(offsetof(WindowPushConstants, cosR) == 48);
+static_assert(offsetof(WindowPushConstantsSGSR, cosR) == 48);
+static_assert(offsetof(WindowPushConstantsSgsrPlus, cosR) == 48);
+static_assert(offsetof(WindowPushConstantsStretch, cosR) == 48);
+static_assert(offsetof(WindowPushConstantsPostFX, cosR) == 48);
+static_assert(sizeof(WindowPushConstantsStretch) == sizeof(WindowPushConstantsPostFX));
+static_assert(sizeof(WindowPushConstantsPostFX) == 56);
 
 class VulkanRendererContext {
 public:
@@ -240,7 +252,7 @@ public:
 
     void setFilterMode(int mode);
     void setStretchMode(int mode);
-    void setPostFXMode(int mode);
+    void setPostFX(int mode, float strength);
     void setSharpness(float s);
     void setSwapRB(bool enabled);
     void setPresentMode(VkPresentModeKHR mode);
@@ -292,7 +304,7 @@ private:
         AHardwareBuffer* ahb = nullptr;
     };
 
-    struct FrameGenTarget {
+    struct ColorTarget {
         VkImage image = VK_NULL_HANDLE;
         VkDeviceMemory memory = VK_NULL_HANDLE;
         VkImageView view = VK_NULL_HANDLE;
@@ -319,6 +331,7 @@ public:
     int filterMode  = 0;
     int stretchMode = 0;
     int postFXMode  = 0;
+    float effectStrength = .65f;
     float stretchStrength = 0.40f;
     float stretchProfile  = 0.60f;
     float sharpness = 0.5f;
@@ -391,7 +404,6 @@ public:
     VkPipeline            sgsrPipeline    = VK_NULL_HANDLE;
     VkPipeline            sgsrPlusPipeline = VK_NULL_HANDLE;
     VkPipeline            sgsrHqPipeline = VK_NULL_HANDLE;
-    VkPipeline            lanczosPipeline = VK_NULL_HANDLE;
     VkPipeline            stretchPipeline = VK_NULL_HANDLE;
     VkPipeline            postfxPipeline  = VK_NULL_HANDLE;
 
@@ -409,7 +421,7 @@ public:
     std::vector<VkFence>     imgInFlight;
     uint32_t                 currentFrame = 0;
 
-    std::vector<FrameGenTarget> frameGenTargets;
+    std::vector<ColorTarget> frameGenTargets;
     VkrLsfg* frameGen = nullptr;
     std::string frameGenCachePath;
     bool frameGenDeviceSupported = false;
@@ -427,6 +439,16 @@ public:
     float frameGenRefreshRate = 0.0f;
     uint64_t frameGenSubmittedSourceFrames = 0;
     std::atomic<uint64_t> frameGenGeneratedFrames{0};
+
+    struct PostFXTarget {
+        ColorTarget color;
+        VkDescriptorSet descriptor = VK_NULL_HANDLE;
+    };
+    VkRenderPass postFXRenderPass = VK_NULL_HANDLE;
+    VkDescriptorPool postFXPool = VK_NULL_HANDLE;
+    VkSampler postFXSampler = VK_NULL_HANDLE;
+    std::array<PostFXTarget, MAX_FRAMES_IN_FLIGHT> postFXTargets{};
+    bool postFXTargetError = false;
 
     VkSampler        sampler    = VK_NULL_HANDLE;
     VkDescriptorPool winTexPool = VK_NULL_HANDLE;
@@ -471,6 +493,7 @@ public:
     void pickPhysicalDevice();
     void createLogicalDevice();
     void createSwapchain();
+    VkRenderPass createColorRenderPass(VkImageLayout finalLayout, VkAttachmentLoadOp loadOp);
     void createRenderPass();
     void createFrameGenRenderPass();
     void createDSLayout();
@@ -483,8 +506,12 @@ public:
                              const uint32_t* half, size_t halfSize, const char* name);
     PerfHint perfHint;
     int64_t perfTargetNs = 1000000000LL / 60;
-    void createLanczosPipeline();
-    void createStretchPipeline();
+    bool needsPostFXPass() const;
+    void preparePostFXTarget();
+    void destroyPostFXTargets();
+    void createColorTarget(ColorTarget& target, VkRenderPass pass, VkImageUsageFlags usage);
+    void destroyColorTarget(ColorTarget& target);
+    VkSampler createSampler(VkFilter filter);
     void createPostFXPipeline();
     void createFramebuffers();
     void createCmdPool();
@@ -502,7 +529,7 @@ public:
     bool createFrameGenTargets(uint32_t count);
     void destroyFrameGenTargets();
     void destroyFrameGeneration();
-    void copyFrameGenTarget(VkCommandBuffer cb, const FrameGenTarget& src,
+    void copyFrameGenTarget(VkCommandBuffer cb, const ColorTarget& src,
                             VkImage dst);
     void recordFrameGenOutputCmd(VkCommandBuffer cb, uint32_t output,
                                  uint32_t generatedCount, uint32_t swapchainIndex);

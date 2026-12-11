@@ -49,7 +49,7 @@ layout(push_constant) uniform PC {
     highp float srcW;
     highp float srcH;
     highp int   effectId;
-    highp float resW;
+    highp float effectStrength;
     highp float sharpness;
 } pc;
 
@@ -97,9 +97,6 @@ vec2 edgeDirection(vec4 left, vec4 right) {
 
 #include "postfx_common.glsl"
 
-void applyPostFX(inout vec3 rgb, vec2 uv) {
-    rgb = applyPostFXEffect(pc.effectId, rgb, uv, vec2(pc.invSrcW, pc.invSrcH), pc.sharpness, false);
-}
 
 void main() {
     // The coordinate chain stays highp in both builds: srcW/srcH scale uv up to
@@ -177,6 +174,6 @@ void main() {
     }
 
     vec3 rgb = color.xyz;
-    if (pc.effectId != 0) applyPostFX(rgb, fragTexCoord);
+    rgb = applyColorEffect(pc.effectId, rgb, pc.effectStrength);
     outColor = vec4(rgb, (pc.useTexAlpha != 0) ? centerAlpha : 1.0);
 }

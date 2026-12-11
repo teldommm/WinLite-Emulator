@@ -70,7 +70,7 @@ public:
         integerScaling = nextInteger;
         if (!context) return;
         context->setFilterMode(integerScaling ? 1 : options.filter);
-        context->setPostFXMode(integerScaling ? 0 : options.postFX);
+        context->setPostFX(integerScaling ? 0 : options.postFX, options.effectStrength);
         context->setStretchMode(options.stretch == 1 ? 1 : 0);
         if (changed) UpdateTransform();
         context->setSharpness(options.sharpness);

@@ -884,22 +884,15 @@ private fun ContainerCategoryV2(
                     }
                 }
                 SettingsDivider()
-                // Saved filterMode ids: 0 Bilinear, 1 Nearest, 2 SGSR, 3 SGSR+ (the former FSR mode),
-                // 4 Lanczos2, 5 Color Boost, 6 SGSR HQ. Mode 7 (NIS) was removed; the renderer
-                // remaps it to SGSR when it loads from old saved settings.
-                // Display order: SGSR+ between SGSR and SGSR HQ.
-                val filterIds = listOf(0, 1, 2, 3, 6, 4, 5)
                 val filters = listOf(
                     uiStr(R.string.ui_bilinear),
                     uiStr(R.string.ui_nearest_neighbor),
                     uiStr(R.string.ui_snapdragon_super_resolution),
                     uiStr(R.string.ui_snapdragon_super_resolution_plus),
-                    uiStr(R.string.ui_snapdragon_super_resolution_hq),
-                    uiStr(R.string.ui_lanczos_2_16_tap),
-                    uiStr(R.string.ui_color_boost)
+                    uiStr(R.string.ui_snapdragon_super_resolution_hq)
                 )
-                SettingChoice(uiStr(R.string.ui_texture_filter), filters[filterIds.indexOf(s.filterMode).coerceAtLeast(0)], filters) {
-                    s.filterMode = filterIds[filters.indexOf(it).coerceAtLeast(0)]
+                SettingChoice(uiStr(R.string.ui_texture_filter), filters.getOrElse(s.filterMode) { filters.first() }, filters) {
+                    s.filterMode = filters.indexOf(it)
                 }
             }
             SettingsCard {

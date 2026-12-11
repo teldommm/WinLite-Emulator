@@ -15,7 +15,7 @@ layout(push_constant) uniform PC {
     float srcW;
     float srcH;
     int   effectId;
-    float resW;
+    float effectStrength;
     float sharpness;
 } pc;
 
@@ -26,9 +26,6 @@ layout(location = 0) out vec4 outColor;
 // Keep sampling coordinates and shared post-processing at full precision.
 #include "postfx_common.glsl"
 
-void applyPostFX(inout vec3 rgb, vec2 uv) {
-    rgb = applyPostFXEffect(pc.effectId, rgb, uv, vec2(pc.invSrcW, pc.invSrcH), pc.sharpness, false);
-}
 
 #ifdef BL_HALF
 precision mediump float;
@@ -68,7 +65,7 @@ void main() {
 
     if (edgeVote <= EDGE_THRESHOLD) {
         vec3 rgb = center.rgb;
-        if (pc.effectId != 0) applyPostFX(rgb, fragTexCoord);
+        rgb = applyColorEffect(pc.effectId, rgb, pc.effectStrength);
         outColor = vec4(rgb, (pc.useTexAlpha != 0) ? center.a : 1.0);
         return;
     }
@@ -124,7 +121,7 @@ void main() {
     result.rgb = clamp(center.rgb + vec3(deltaY), 0.0, 1.0);
     result.a   = (pc.useTexAlpha != 0) ? center.a : 1.0;
 
-    if (pc.effectId != 0) applyPostFX(result.rgb, fragTexCoord);
+    result.rgb = applyColorEffect(pc.effectId, result.rgb, pc.effectStrength);
 
     outColor = result;
 }

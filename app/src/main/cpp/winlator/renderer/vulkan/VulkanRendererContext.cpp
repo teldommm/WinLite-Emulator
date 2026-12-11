@@ -74,7 +74,6 @@ VulkanRendererContext::~VulkanRendererContext() {
     if (sgsrPipeline != VK_NULL_HANDLE) vk_.DestroyPipeline(device, sgsrPipeline, nullptr);
     if (sgsrPlusPipeline != VK_NULL_HANDLE) vk_.DestroyPipeline(device, sgsrPlusPipeline, nullptr);
     if (sgsrHqPipeline != VK_NULL_HANDLE) vk_.DestroyPipeline(device, sgsrHqPipeline, nullptr);
-    if (lanczosPipeline != VK_NULL_HANDLE) vk_.DestroyPipeline(device, lanczosPipeline, nullptr);
     if (stretchPipeline != VK_NULL_HANDLE) vk_.DestroyPipeline(device, stretchPipeline, nullptr);
     if (postfxPipeline != VK_NULL_HANDLE) vk_.DestroyPipeline(device, postfxPipeline, nullptr);
     vk_.DestroyPipeline(device, pipeline, nullptr);
@@ -632,69 +631,62 @@ void VulkanRendererContext::createSwapchain() {
         if (vk_.CreateSemaphore(device,&si,nullptr,&sem)!=VK_SUCCESS) throw std::runtime_error("present semaphore");
 }
 
+VkRenderPass VulkanRendererContext::createColorRenderPass(VkImageLayout finalLayout,
+                                                          VkAttachmentLoadOp loadOp) {
+    VkAttachmentDescription attachment{};
+    attachment.format = swapchainFmt;
+    attachment.samples = VK_SAMPLE_COUNT_1_BIT;
+    attachment.loadOp = loadOp;
+    attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    attachment.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    attachment.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    attachment.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    attachment.finalLayout = finalLayout;
+
+    VkAttachmentReference color{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
+    VkSubpassDescription subpass{};
+    subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+    subpass.colorAttachmentCount = 1;
+    subpass.pColorAttachments = &color;
+
+    VkSubpassDependency dependency{};
+    dependency.srcSubpass = VK_SUBPASS_EXTERNAL;
+    dependency.dstSubpass = 0;
+    dependency.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    dependency.dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    dependency.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+
+    // Matching dependency and attachment descriptions allow the window
+    // pipelines to draw into both the swapchain and intermediate targets.
+    VkRenderPassCreateInfo info{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
+    info.attachmentCount = 1;
+    info.pAttachments = &attachment;
+    info.subpassCount = 1;
+    info.pSubpasses = &subpass;
+    info.dependencyCount = 1;
+    info.pDependencies = &dependency;
+
+    VkRenderPass pass = VK_NULL_HANDLE;
+    if (vk_.CreateRenderPass(device, &info, nullptr, &pass) != VK_SUCCESS)
+        throw std::runtime_error("color render pass");
+    return pass;
+}
+
 void VulkanRendererContext::createRenderPass() {
-    VkAttachmentDescription att{}; att.format=swapchainFmt; att.samples=VK_SAMPLE_COUNT_1_BIT;
-    att.loadOp=VK_ATTACHMENT_LOAD_OP_CLEAR; att.storeOp=VK_ATTACHMENT_STORE_OP_STORE;
-    att.stencilLoadOp=VK_ATTACHMENT_LOAD_OP_DONT_CARE; att.stencilStoreOp=VK_ATTACHMENT_STORE_OP_DONT_CARE;
-    att.initialLayout=VK_IMAGE_LAYOUT_UNDEFINED; att.finalLayout=VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
-    VkAttachmentReference ref{0,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
-    VkSubpassDescription sub{}; sub.pipelineBindPoint=VK_PIPELINE_BIND_POINT_GRAPHICS;
-    sub.colorAttachmentCount=1; sub.pColorAttachments=&ref;
-    VkSubpassDependency dep{}; dep.srcSubpass=VK_SUBPASS_EXTERNAL; dep.dstSubpass=0;
-    dep.srcStageMask=VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT; dep.srcAccessMask=0;
-    dep.dstStageMask=VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-    dep.dstAccessMask=VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-    VkRenderPassCreateInfo ci{}; ci.sType=VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
-    ci.attachmentCount=1; ci.pAttachments=&att; ci.subpassCount=1; ci.pSubpasses=&sub;
-    ci.dependencyCount=1; ci.pDependencies=&dep;
-    if (vk_.CreateRenderPass(device,&ci,nullptr,&renderPass)!=VK_SUCCESS) throw std::runtime_error("renderpass");
+    renderPass = createColorRenderPass(VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_ATTACHMENT_LOAD_OP_CLEAR);
 #ifdef LUDASHI_NATIVE_X11
-    // Load/store operations do not affect render-pass compatibility. The same
-    // framebuffers/pipelines can use this pass when an opaque draw covers them.
-    att.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-    if (vk_.CreateRenderPass(device,&ci,nullptr,&nativeNoClearPass)!=VK_SUCCESS) {
-        nativeNoClearPass = VK_NULL_HANDLE;
-        RLOG_E("Native no-clear render pass unavailable; using CLEAR");
+    try {
+        nativeNoClearPass = createColorRenderPass(VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+                                                  VK_ATTACHMENT_LOAD_OP_DONT_CARE);
+    } catch (const std::exception& error) {
+        RLOG_E("Native no-clear render pass unavailable: %s", error.what());
     }
 #endif
 }
 
 void VulkanRendererContext::createFrameGenRenderPass() {
-    if (frameGenRenderPass != VK_NULL_HANDLE) return;
-    VkAttachmentDescription att{}; att.format=swapchainFmt; att.samples=VK_SAMPLE_COUNT_1_BIT;
-    att.loadOp=VK_ATTACHMENT_LOAD_OP_CLEAR; att.storeOp=VK_ATTACHMENT_STORE_OP_STORE;
-    att.stencilLoadOp=VK_ATTACHMENT_LOAD_OP_DONT_CARE; att.stencilStoreOp=VK_ATTACHMENT_STORE_OP_DONT_CARE;
-    att.initialLayout=VK_IMAGE_LAYOUT_UNDEFINED; att.finalLayout=VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
-    VkAttachmentReference ref{0,VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
-    VkSubpassDescription sub{}; sub.pipelineBindPoint=VK_PIPELINE_BIND_POINT_GRAPHICS;
-    sub.colorAttachmentCount=1; sub.pColorAttachments=&ref;
-    VkSubpassDependency dep{}; dep.srcSubpass=VK_SUBPASS_EXTERNAL; dep.dstSubpass=0;
-    dep.srcStageMask=VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT; dep.srcAccessMask=0;
-    dep.dstStageMask=VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-    dep.dstAccessMask=VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-    VkRenderPassCreateInfo ci{}; ci.sType=VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
-    ci.attachmentCount=1; ci.pAttachments=&att; ci.subpassCount=1; ci.pSubpasses=&sub;
-    ci.dependencyCount=1; ci.pDependencies=&dep;
-    att.finalLayout = VK_IMAGE_LAYOUT_GENERAL;
-    VkSubpassDependency frameGenDeps[2]{};
-    frameGenDeps[0].srcSubpass = VK_SUBPASS_EXTERNAL;
-    frameGenDeps[0].dstSubpass = 0;
-    frameGenDeps[0].srcStageMask = VK_PIPELINE_STAGE_TRANSFER_BIT |
-                                        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
-    frameGenDeps[0].dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-    frameGenDeps[0].srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_SHADER_READ_BIT;
-    frameGenDeps[0].dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-    frameGenDeps[1].srcSubpass = 0;
-    frameGenDeps[1].dstSubpass = VK_SUBPASS_EXTERNAL;
-    frameGenDeps[1].srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-    frameGenDeps[1].dstStageMask = VK_PIPELINE_STAGE_TRANSFER_BIT |
-                                        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
-    frameGenDeps[1].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-    frameGenDeps[1].dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_SHADER_READ_BIT;
-    ci.dependencyCount = 2;
-    ci.pDependencies = frameGenDeps;
-    if (vk_.CreateRenderPass(device, &ci, nullptr, &frameGenRenderPass) != VK_SUCCESS)
-        throw std::runtime_error("framegen renderpass");
+    if (frameGenRenderPass == VK_NULL_HANDLE)
+        frameGenRenderPass = createColorRenderPass(VK_IMAGE_LAYOUT_GENERAL, VK_ATTACHMENT_LOAD_OP_CLEAR);
 }
 
 void VulkanRendererContext::createDSLayout() {
@@ -715,7 +707,7 @@ VkShaderModule VulkanRendererContext::makeShader(const uint32_t* code, size_t sz
 void VulkanRendererContext::createPipeline(bool blend, VkPipeline& out) {
     if (pipeLayout==VK_NULL_HANDLE) {
         VkPushConstantRange pc{}; pc.stageFlags=VK_SHADER_STAGE_VERTEX_BIT|VK_SHADER_STAGE_FRAGMENT_BIT;
-        pc.size=sizeof(WindowPushConstantsSGSR);
+        pc.size=sizeof(WindowPushConstantsPostFX);
         VkPipelineLayoutCreateInfo li{}; li.sType=VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
         li.setLayoutCount=1; li.pSetLayouts=&dsLayout; li.pushConstantRangeCount=1; li.pPushConstantRanges=&pc;
         if (vk_.CreatePipelineLayout(device,&li,nullptr,&pipeLayout)!=VK_SUCCESS) throw std::runtime_error("pipelayout");
@@ -809,25 +801,14 @@ void VulkanRendererContext::createSgsrHqPipeline() {
                                       window_sgsr_hq_half_frag_code, sizeof(window_sgsr_hq_half_frag_code), "SGSR HQ");
 }
 
-void VulkanRendererContext::createStretchPipeline() {
-    if (stretchPipeline == VK_NULL_HANDLE)
-        stretchPipeline = buildFilterPipeline(window_stretch_frag_code, sizeof(window_stretch_frag_code), "Stretch");
-}
-
 void VulkanRendererContext::createPostFXPipeline() {
     if (postfxPipeline == VK_NULL_HANDLE)
         postfxPipeline = buildFilterPipeline(window_postfx_frag_code, sizeof(window_postfx_frag_code), "PostFX");
 }
 
-void VulkanRendererContext::setPostFXMode(int mode) {
-    postFXMode = std::clamp(mode, 0, 20);
-    if (postFXMode || filterMode == 5) {
-        try {
-            createPostFXPipeline();
-        } catch (const std::exception& error) {
-            RLOG_E("Vulkan post-effect pipeline could not be created: %s", error.what());
-        }
-    }
+void VulkanRendererContext::setPostFX(int mode, float strength) {
+    postFXMode = mode;
+    effectStrength = std::clamp(strength, 0.f, 1.f);
 }
 
 void VulkanRendererContext::setPerfFrameRates(int limit, float refresh) {
@@ -872,14 +853,17 @@ void VulkanRendererContext::createCmdPool() {
 
 void VulkanRendererContext::createSampler() {
     VkFilter filter = (filterMode == 1) ? VK_FILTER_NEAREST : VK_FILTER_LINEAR;
-    RLOG("createSampler: filter=%s (filterMode=%d)",
-        filterMode==1?"NEAREST":"LINEAR", filterMode);
+    sampler = createSampler(filter);
+}
+
+VkSampler VulkanRendererContext::createSampler(VkFilter filter) {
     VkSamplerCreateInfo ci{}; ci.sType=VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
     ci.magFilter=filter; ci.minFilter=filter;
     ci.addressModeU=ci.addressModeV=ci.addressModeW=VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
     ci.mipmapMode=VK_SAMPLER_MIPMAP_MODE_NEAREST;
-    ci.minLod=0.f; ci.maxLod=0.f;
-    if (vk_.CreateSampler(device,&ci,nullptr,&sampler)!=VK_SUCCESS) throw std::runtime_error("sampler");
+    VkSampler result = VK_NULL_HANDLE;
+    if (vk_.CreateSampler(device,&ci,nullptr,&result)!=VK_SUCCESS) throw std::runtime_error("sampler");
+    return result;
 }
 
 void VulkanRendererContext::createWinTexPool() {
@@ -947,6 +931,7 @@ void VulkanRendererContext::cleanupSwapchain() {
             if (semaphore != VK_NULL_HANDLE) vk_.DestroySemaphore(device, semaphore, nullptr);
             semaphore = VK_NULL_HANDLE;
         }
+    destroyPostFXTargets();
     destroyFrameGenTargets();
     for (VkSemaphore semaphore : frameGenRenderDoneSems)
         if (semaphore != VK_NULL_HANDLE) vk_.DestroySemaphore(device, semaphore, nullptr);
@@ -1015,61 +1000,10 @@ bool VulkanRendererContext::createFrameGenTargets(uint32_t count) {
     destroyFrameGenTargets();
     frameGenTargets.resize(count);
     try {
-        for (FrameGenTarget& target : frameGenTargets) {
-            target.width = swapchainExt.width;
-            target.height = swapchainExt.height;
-
-            VkImageCreateInfo imageInfo{};
-            imageInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
-            imageInfo.imageType = VK_IMAGE_TYPE_2D;
-            imageInfo.format = swapchainFmt;
-            imageInfo.extent = {target.width, target.height, 1};
-            imageInfo.mipLevels = 1;
-            imageInfo.arrayLayers = 1;
-            imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
-            imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
-            imageInfo.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
-                              VK_IMAGE_USAGE_SAMPLED_BIT |
-                              VK_IMAGE_USAGE_STORAGE_BIT |
-                              VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
-            imageInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-            imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-            if (vk_.CreateImage(device, &imageInfo, nullptr, &target.image) != VK_SUCCESS)
-                throw std::runtime_error("framegen image");
-
-            VkMemoryRequirements requirements{};
-            vk_.GetImageMemoryRequirements(device, target.image, &requirements);
-            VkMemoryAllocateInfo memoryInfo{};
-            memoryInfo.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-            memoryInfo.allocationSize = requirements.size;
-            memoryInfo.memoryTypeIndex = findMemType(
-                requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-            if (vk_.AllocateMemory(device, &memoryInfo, nullptr, &target.memory) != VK_SUCCESS ||
-                vk_.BindImageMemory(device, target.image, target.memory, 0) != VK_SUCCESS) {
-                throw std::runtime_error("framegen image memory");
-            }
-
-            VkImageViewCreateInfo viewInfo{};
-            viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
-            viewInfo.image = target.image;
-            viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
-            viewInfo.format = swapchainFmt;
-            viewInfo.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-            if (vk_.CreateImageView(device, &viewInfo, nullptr, &target.view) != VK_SUCCESS)
-                throw std::runtime_error("framegen image view");
-
-            VkFramebufferCreateInfo framebufferInfo{};
-            framebufferInfo.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
-            framebufferInfo.renderPass = frameGenRenderPass;
-            framebufferInfo.attachmentCount = 1;
-            framebufferInfo.pAttachments = &target.view;
-            framebufferInfo.width = target.width;
-            framebufferInfo.height = target.height;
-            framebufferInfo.layers = 1;
-            if (vk_.CreateFramebuffer(device, &framebufferInfo, nullptr,
-                                      &target.framebuffer) != VK_SUCCESS) {
-                throw std::runtime_error("framegen framebuffer");
-            }
+        for (ColorTarget& target : frameGenTargets) {
+            createColorTarget(target, frameGenRenderPass,
+                VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+                VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
         }
     } catch (...) {
         destroyFrameGenTargets();
@@ -1078,21 +1012,75 @@ bool VulkanRendererContext::createFrameGenTargets(uint32_t count) {
     return true;
 }
 
+void VulkanRendererContext::createColorTarget(ColorTarget& target, VkRenderPass pass,
+                                                VkImageUsageFlags usage) {
+    target.width = swapchainExt.width;
+    target.height = swapchainExt.height;
+
+    VkImageCreateInfo imageInfo{};
+    imageInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+    imageInfo.imageType = VK_IMAGE_TYPE_2D;
+    imageInfo.format = swapchainFmt;
+    imageInfo.extent = {target.width, target.height, 1};
+    imageInfo.mipLevels = 1;
+    imageInfo.arrayLayers = 1;
+    imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
+    imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
+    imageInfo.usage = usage;
+    imageInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    if (vk_.CreateImage(device, &imageInfo, nullptr, &target.image) != VK_SUCCESS)
+        throw std::runtime_error("offscreen image");
+
+    VkMemoryRequirements requirements{};
+    vk_.GetImageMemoryRequirements(device, target.image, &requirements);
+    VkMemoryAllocateInfo memoryInfo{};
+    memoryInfo.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+    memoryInfo.allocationSize = requirements.size;
+    memoryInfo.memoryTypeIndex = findMemType(
+        requirements.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    if (vk_.AllocateMemory(device, &memoryInfo, nullptr, &target.memory) != VK_SUCCESS ||
+        vk_.BindImageMemory(device, target.image, target.memory, 0) != VK_SUCCESS) {
+        throw std::runtime_error("offscreen image memory");
+    }
+
+    VkImageViewCreateInfo viewInfo{};
+    viewInfo.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+    viewInfo.image = target.image;
+    viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    viewInfo.format = swapchainFmt;
+    viewInfo.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    if (vk_.CreateImageView(device, &viewInfo, nullptr, &target.view) != VK_SUCCESS)
+        throw std::runtime_error("offscreen image view");
+
+    VkFramebufferCreateInfo framebufferInfo{};
+    framebufferInfo.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
+    framebufferInfo.renderPass = pass;
+    framebufferInfo.attachmentCount = 1;
+    framebufferInfo.pAttachments = &target.view;
+    framebufferInfo.width = target.width;
+    framebufferInfo.height = target.height;
+    framebufferInfo.layers = 1;
+    if (vk_.CreateFramebuffer(device, &framebufferInfo, nullptr,
+                              &target.framebuffer) != VK_SUCCESS) {
+        throw std::runtime_error("offscreen framebuffer");
+    }
+}
+
+void VulkanRendererContext::destroyColorTarget(ColorTarget& target) {
+    if (target.framebuffer != VK_NULL_HANDLE) vk_.DestroyFramebuffer(device, target.framebuffer, nullptr);
+    if (target.view != VK_NULL_HANDLE) vk_.DestroyImageView(device, target.view, nullptr);
+    if (target.image != VK_NULL_HANDLE) vk_.DestroyImage(device, target.image, nullptr);
+    if (target.memory != VK_NULL_HANDLE) vk_.FreeMemory(device, target.memory, nullptr);
+    target = {};
+}
+
 void VulkanRendererContext::destroyFrameGenTargets() {
     if (frameGen) {
         vkr_lsfg_forget_targets(frameGen);
         vkr_lsfg_reset(frameGen);
     }
-    for (FrameGenTarget& target : frameGenTargets) {
-        if (target.framebuffer != VK_NULL_HANDLE)
-            vk_.DestroyFramebuffer(device, target.framebuffer, nullptr);
-        if (target.view != VK_NULL_HANDLE)
-            vk_.DestroyImageView(device, target.view, nullptr);
-        if (target.image != VK_NULL_HANDLE)
-            vk_.DestroyImage(device, target.image, nullptr);
-        if (target.memory != VK_NULL_HANDLE)
-            vk_.FreeMemory(device, target.memory, nullptr);
-    }
+    for (ColorTarget& target : frameGenTargets) destroyColorTarget(target);
     frameGenTargets.clear();
     frameGenPrepared = false;
 }
@@ -1143,7 +1131,7 @@ bool VulkanRendererContext::ensureFrameGenerationResources() {
 }
 
 void VulkanRendererContext::copyFrameGenTarget(VkCommandBuffer cb,
-                                                const FrameGenTarget& src,
+                                                const ColorTarget& src,
                                                 VkImage dst) {
     transition(cb, dst, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                0, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
@@ -1177,7 +1165,7 @@ void VulkanRendererContext::recordFrameGenOutputCmd(VkCommandBuffer cb,
                                 swapchainViews[swapchainIndex]);
         transitionGeneratedSwapchainImage(cb, swapchainImages[swapchainIndex]);
     } else {
-        const FrameGenTarget& src = output < generatedCount
+        const ColorTarget& src = output < generatedCount
             ? frameGenTargets[MAX_FRAMES_IN_FLIGHT + output]
             : frameGenTargets[currentFrame];
 
@@ -1602,6 +1590,8 @@ void VulkanRendererContext::renderFrame() {
         }
         retirePending.store(!deleteQueue.empty(),std::memory_order_release);
     }
+
+    if (needsPostFXPass() && !postFXTargetError) preparePostFXTarget();
 
     uint32_t imgIdx;
 #ifdef LUDASHI_NATIVE_X11
@@ -2164,14 +2154,11 @@ void VulkanRendererContext::removeWindow(int64_t id) {
 }
 
 void VulkanRendererContext::setFilterMode(int mode) {
-    if (mode < 0 || mode > 6) mode = 2;
     if (filterMode == mode) return;
     try {
         if (mode == 2) createSgsrPipeline();
         if (mode == 3) createSgsrPlusPipeline();
-        if (mode == 4 && lanczosPipeline == VK_NULL_HANDLE) createLanczosPipeline();
-        if (mode == 5) createPostFXPipeline();
-        if (mode == 6) createSgsrHqPipeline();
+        if (mode == 4) createSgsrHqPipeline();
     } catch (const std::exception& error) {
         RLOG_E("Vulkan filter %d could not be created: %s", mode, error.what());
     }
@@ -2203,8 +2190,15 @@ void VulkanRendererContext::setFilterMode(int mode) {
 void VulkanRendererContext::setStretchMode(int mode) {
     RLOG("setStretchMode: %d -> %d", stretchMode, mode);
     if (stretchMode == mode) return;
+    if (mode == 1 && stretchPipeline == VK_NULL_HANDLE) {
+        try {
+            stretchPipeline = buildFilterPipeline(window_stretch_frag_code, sizeof(window_stretch_frag_code), "Soft Stretch");
+        } catch (const std::exception& error) {
+            RLOG_E("Vulkan Soft Stretch pipeline could not be created: %s", error.what());
+            return;
+        }
+    }
     stretchMode = mode;
-    if (mode == 1 && stretchPipeline == VK_NULL_HANDLE) createStretchPipeline();
 }
 
 void VulkanRendererContext::setSwapRB(bool enabled) {

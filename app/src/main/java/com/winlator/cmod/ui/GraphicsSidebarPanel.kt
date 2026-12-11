@@ -1,7 +1,5 @@
 package com.winlator.cmod.ui
 
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.core.animateDpAsState
 import com.winlator.cmod.R
 import com.winlator.cmod.ui.theme.RevealSection
 import androidx.compose.foundation.layout.Column
@@ -29,17 +27,13 @@ import kotlin.math.roundToInt
 
 // ---------- Graphics panel ----------
 
-// Indices match the original Spinners' positions exactly (upscalerModeIndex: SGSR/SGSR+/
-// Lanczos2/ColorBoost, postFxModeIndex: None/DLS/CRT/HDR/Natural, reshadeEffectIndex: the
-// 12-entry ReShade list) so Java's existing mapping tables can be reused unchanged.
 data class GraphicsPanelState(
     val fpsLimit: Int,
     val upscalerEnabled: Boolean,
-    val upscalerModeIndex: Int,
+    val upscalerMode: Int,
     val sharpnessPercent: Int,
-    val postFxModeIndex: Int,
-    val reshadeEffectIndex: Int,
-    val reshadeStrengthPercent: Int,
+    val postEffect: Int,
+    val effectStrengthPercent: Int,
     val lsfg: LsfgPanelState
 )
 
@@ -80,12 +74,12 @@ class LsfgPanelState(
 interface GraphicsPanelCallbacks {
     fun onFpsLimitChanged(fps: Int)
     fun onUpscalerToggled(enabled: Boolean)
-    fun onUpscalerModeChanged(index: Int)
+    fun onUpscalerModeChanged(mode: Int)
     fun onSharpnessChanged(percent: Int)
     fun onSharpnessCommitted(percent: Int)
-    fun onPostFxModeChanged(index: Int)
-    fun onReshadeEffectChanged(index: Int)
-    fun onReshadeStrengthChanged(percent: Int)
+    fun onPostEffectChanged(effect: Int)
+    fun onEffectStrengthChanged(percent: Int)
+    fun onEffectStrengthCommitted(percent: Int)
     fun onLsfgChanged(qualitySelected: Boolean)
 }
 
@@ -101,20 +95,12 @@ object GraphicsSidebarPanelHost {
     }
 }
 
-// Index = filterMode - 2 (saved/native numbering, never reorder). The former FSR mode (mode 3)
-// is now labelled SGSR+; NIS (mode 7) was removed. UPSCALER_DISPLAY_ORDER shows SGSR+ between
-// SGSR and SGSR HQ.
-private val UPSCALER_LABELS = listOf("SGSR", "SGSR+", "Lanczos 2", "Color Boost", "SGSR HQ")
-private val UPSCALER_DISPLAY_ORDER = listOf(0, 1, 4, 2, 3)
-private val POSTFX_LABELS = listOf("None", "DLS", "CRT", "HDR", "Natural")
-// First 12 entries (indices 0-11) map 1:1 to window_postfx.frag effectId 0,10..20 via
-// XServerDisplayActivity's effectModes[] table. The last 5 (indices 12-16) were previously
-// implemented in the shader (applyVibrance/Curves/CASLite/Technicolor/Levels, effectId 5-9) but
-// never wired to any picker - added here so they're reachable; effectModes[] must stay in sync.
-private val RESHADE_EFFECTS = listOf(
-    "Off", "Game Clarity", "Cinematic", "Vivid", "Competitive", "Adaptive Sharpen",
-    "Filmic", "Arcade", "Retro CRT", "Upscale Sharp", "Pixel Clean", "Anime Edge",
-    "Vibrance", "Curves", "CAS Lite", "Technicolor", "Levels"
+private const val FIRST_UPSCALER_MODE = 2
+private val UPSCALERS = listOf("SGSR", "SGSR+", "SGSR HQ")
+// The list index is the effect ID sent to the Vulkan shaders.
+private val POST_EFFECTS = listOf(
+    "Off", "DLS", "HDR", "Natural", "Game Clarity", "Cinematic", "Vivid", "Competitive",
+    "Filmic", "Arcade", "Anime Edge", "Vibrance", "Curves", "Technicolor", "Levels", "Color Boost"
 )
 
 private const val FPS_STEP = 5
@@ -128,17 +114,10 @@ private fun GraphicsSidebarPanel(
     callbacks: GraphicsPanelCallbacks
 ) {
     var upscalerEnabled by remember { mutableStateOf(state.upscalerEnabled) }
-    var upscalerIndex by remember { mutableStateOf(state.upscalerModeIndex) }
+    var upscalerMode by remember { mutableStateOf(state.upscalerMode) }
     var sharpness by remember { mutableStateOf(state.sharpnessPercent) }
-    var postFxIndex by remember { mutableStateOf(state.postFxModeIndex) }
-    var reshadeIndex by remember { mutableStateOf(state.reshadeEffectIndex) }
-    var reshadeStrength by remember { mutableStateOf(state.reshadeStrengthPercent) }
-    // Same visibility rule as the original updateSharpnessVis(): shown while Super Resolution
-    // is on (any upscaler mode — SGSR/SGSR+/SGSR HQ/Lanczos2/Color Boost all read pc.sharpness
-    // in their own shader) OR the Post Effect picker is set to DLS (index 1), since DLS also
-    // reads it. Under an upscaler DLS no longer sharpens (contrast/saturation only), so the
-    // slider drives a single sharpening stage.
-    val sharpnessVisible = upscalerEnabled || postFxIndex == 1
+    var effect by remember { mutableStateOf(state.postEffect) }
+    var effectStrength by remember { mutableStateOf(state.effectStrengthPercent) }
 
     Column(
         modifier = Modifier
@@ -159,10 +138,6 @@ private fun GraphicsSidebarPanel(
                 checked = upscalerEnabled,
                 onCheckedChange = {
                     upscalerEnabled = it
-                    if (it && reshadeIndex > 0) {
-                        reshadeIndex = 0
-                        callbacks.onReshadeEffectChanged(0)
-                    }
                     callbacks.onUpscalerToggled(it)
                 }
             )
@@ -170,18 +145,17 @@ private fun GraphicsSidebarPanel(
                 Spacer(Modifier.height(8.dp))
                 SidebarDropdownField(
                     caption = uiStr(R.string.ui_upscaler_mode),
-                    options = UPSCALER_DISPLAY_ORDER.map { UPSCALER_LABELS[it] },
-                    selectedIndex = UPSCALER_DISPLAY_ORDER.indexOf(upscalerIndex).coerceAtLeast(0),
-                    onSelect = {
-                        val mode = UPSCALER_DISPLAY_ORDER[it]
-                        upscalerIndex = mode
-                        callbacks.onUpscalerModeChanged(mode)
+                    options = UPSCALERS,
+                    selectedIndex = upscalerMode - FIRST_UPSCALER_MODE,
+                    onSelect = { index ->
+                        upscalerMode = index + FIRST_UPSCALER_MODE
+                        callbacks.onUpscalerModeChanged(upscalerMode)
                     }
                 )
             }
-            RevealSection(visible = sharpnessVisible) {
+            RevealSection(visible = upscalerEnabled) {
                 Spacer(Modifier.height(12.dp))
-                var sharpnessDraft by remember(sharpnessVisible) { mutableStateOf(sharpness.toFloat()) }
+                var sharpnessDraft by remember(upscalerEnabled) { mutableStateOf(sharpness.toFloat()) }
                 SidebarSlider(
                     label = uiStr(R.string.ui_sharpness),
                     valueText = "$sharpness%",
@@ -195,59 +169,32 @@ private fun GraphicsSidebarPanel(
                     valueRange = 0f..100f
                 )
             }
-            val postFxGap by animateDpAsState(if (sharpnessVisible) 4.dp else 12.dp, tween(260), label = "postFxGap")
-            Spacer(Modifier.height(postFxGap))
-            SidebarDropdownField(
-                caption = uiStr(R.string.ui_post_effect),
-                options = POSTFX_LABELS,
-                selectedIndex = postFxIndex,
-                onSelect = {
-                    postFxIndex = it
-                    if (reshadeIndex > 0) {
-                        reshadeIndex = 0
-                        callbacks.onReshadeEffectChanged(0)
-                    }
-                    callbacks.onPostFxModeChanged(it)
-                }
-            )
         }
 
         SidebarGap()
         SidebarCard {
-            SidebarSectionTitle("ReShade")
+            SidebarSectionTitle(uiStr(R.string.ui_post_effect))
             Spacer(Modifier.height(10.dp))
             SidebarDropdownField(
                 caption = uiStr(R.string.ui_effect),
-                options = RESHADE_EFFECTS,
-                selectedIndex = reshadeIndex,
+                options = POST_EFFECTS,
+                selectedIndex = effect,
                 onSelect = { index ->
-                    reshadeIndex = index
-                    // Picking a real effect (index > 0) force-disables Super Resolution and
-                    // resets Post Effect to None, since all three drive the same renderer
-                    // filter/post-fx state and only one can be active at a time.
-                    if (index > 0) {
-                        if (upscalerEnabled) {
-                            upscalerEnabled = false
-                            callbacks.onUpscalerToggled(false)
-                        }
-                        if (postFxIndex != 0) {
-                            postFxIndex = 0
-                            callbacks.onPostFxModeChanged(0)
-                        }
-                    }
-                    callbacks.onReshadeEffectChanged(index)
+                    effect = index
+                    callbacks.onPostEffectChanged(effect)
                 }
             )
-            RevealSection(visible = reshadeIndex > 0) {
+            RevealSection(visible = effect in 1 until POST_EFFECTS.size) {
                 Spacer(Modifier.height(12.dp))
                 SidebarSlider(
                     label = uiStr(R.string.ui_strength),
-                    valueText = "$reshadeStrength%",
-                    value = reshadeStrength.toFloat(),
+                    valueText = "$effectStrength%",
+                    value = effectStrength.toFloat(),
                     onValueChange = {
-                        reshadeStrength = it.toInt()
-                        callbacks.onReshadeStrengthChanged(it.toInt())
+                        effectStrength = it.toInt()
+                        callbacks.onEffectStrengthChanged(effectStrength)
                     },
+                    onValueChangeFinished = { callbacks.onEffectStrengthCommitted(effectStrength) },
                     valueRange = 0f..100f
                 )
             }

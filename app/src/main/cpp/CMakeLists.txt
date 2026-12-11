@@ -105,7 +105,7 @@ function(vulkan_shader SOURCE BASE)
 endfunction()
 
 vulkan_shader(window.vert         window_vert)
-vulkan_shader(window.frag         window_frag)
+vulkan_shader(window.frag         window_frag USES_POSTFX)
 vulkan_shader(window_stretch.frag window_stretch_frag)
 vulkan_shader(window_sgsr.frag    window_sgsr_frag    USES_POSTFX)
 vulkan_shader(window_sgsr_hq.frag window_sgsr_hq_frag USES_POSTFX)
@@ -114,8 +114,7 @@ vulkan_shader(window_sgsr_plus.frag window_sgsr_plus_frag USES_POSTFX)
 vulkan_shader(window_sgsr.frag window_sgsr_half_frag USES_POSTFX EXTRA_ARGS -DBL_HALF)
 vulkan_shader(window_sgsr_plus.frag window_sgsr_plus_half_frag USES_POSTFX EXTRA_ARGS -DBL_HALF)
 vulkan_shader(window_sgsr_hq.frag window_sgsr_hq_half_frag USES_POSTFX EXTRA_ARGS -DBL_HALF)
-vulkan_shader(window_lanczos.frag window_lanczos_frag USES_POSTFX)
-vulkan_shader(window_postfx.frag  window_postfx_frag  USES_POSTFX)
+vulkan_shader(window_postfx.frag window_postfx_frag USES_POSTFX)
 
 include_directories(
         ${CMAKE_CURRENT_BINARY_DIR}

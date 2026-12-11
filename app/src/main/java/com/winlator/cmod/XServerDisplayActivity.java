@@ -203,11 +203,12 @@ public class XServerDisplayActivity extends AppCompatActivity {
     private boolean controlsEditorFroze = false;
     private Shortcut shortcut;
     private boolean graphicsUpscalerEnabled;
-    private int graphicsUpscalerModeIndex;
-    private int graphicsPostFxModeIndex;
+    private int graphicsBaseFilter;
+    private int graphicsUpscalerMode = 2;
+    private int graphicsPostEffect;
     private LsfgPanelState lsfgSettings;
     private int graphicsSharpnessPercent = 50;
-    private int graphicsReshadeStrength = 65;
+    private int graphicsEffectStrength = 65;
     // Id of the bundled assets/graphics_driver/wrapper_wl.tzst; bump it with every new wrapper build.
     private static final String WRAPPER_BUILD_ID = "7ff8dffc";
     private String graphicsDriver = Container.DEFAULT_GRAPHICS_DRIVER;
@@ -1475,8 +1476,8 @@ public class XServerDisplayActivity extends AppCompatActivity {
         });
         vkRenderer.setCursorVisible(false);
         if (shortcut != null) vkRenderer.setUnviewableWMClasses("explorer.exe");
-        vkRenderer.setFilterMode(shortcut != null ? shortcut.getRendererFilterMode()
-                : (container != null ? container.getRendererFilterMode() : 0));
+        loadGraphicsSettings();
+        applyGraphicsSettings(vkRenderer);
         vkRenderer.setPerfHintEnabled(shortcut != null ? shortcut.isPerfHintEnabled()
                 : (container != null && container.isPerfHintEnabled()));
         String targetRate = readGraphicsExtra("lsfgTargetRate");
@@ -2048,45 +2049,14 @@ public class XServerDisplayActivity extends AppCompatActivity {
         int initialFpsLimit = loadFpsLimit();
         if (vkRenderer != null) vkRenderer.setFpsLimit(initialFpsLimit);
 
-        // FSR/Upscaler/PostFX/Sharpness prefer the per-shortcut value over the container-wide
-        // one, exactly like SidebarCleanupView's bolted-on autosave used to (it re-read these
-        // same three keys from the Shortcut ~650ms after setup and overrode whatever the
-        // container-based read had already shown). Doing the shortcut-aware read here up
-        // front avoids that startup flicker instead of reproducing it.
-        String savedFilter = readGraphicsExtra("graphicsFilterMode");
-        int savedFilterMode = savedFilter.isEmpty() ? 0 : Integer.parseInt(savedFilter);
-        // Mode 7 was NIS, removed; saved settings with it fall back to SGSR, like the renderer
-        // does when the container-level value still carries it. Anything else out of range too.
-        if (savedFilterMode == 7 || savedFilterMode < 0 || savedFilterMode > 6) savedFilterMode = 2;
-        boolean upscalerOn = savedFilterMode > 0;
-        int upscalerModeIndex = Math.max(0, savedFilterMode - 2);
-        graphicsUpscalerEnabled = upscalerOn;
-        graphicsUpscalerModeIndex = upscalerModeIndex;
-
-        String savedSharp = readGraphicsExtra("graphicsSharpness");
-        int initSharp = savedSharp.isEmpty() ? 50 : Math.round(Float.parseFloat(savedSharp));
-        graphicsSharpnessPercent = initSharp;
-
-        String savedPFX = readGraphicsExtra("graphicsPostFXMode");
-        int initPFX = savedPFX.isEmpty() ? 0 : Integer.parseInt(savedPFX);
-        if (initPFX < 0 || initPFX >= 5) initPFX = 0;
-        graphicsPostFxModeIndex = initPFX;
-
-        if (vkRenderer != null) {
-            if (upscalerOn) vkRenderer.setFilterMode(upscalerModeIndex + 2);
-            vkRenderer.setSharpness(initSharp / 100f);
-            if (initPFX > 0) vkRenderer.setPostFXMode(initPFX);
-        }
-
         LsfgPanelState lsfg = lsfgSettings;
         GraphicsPanelState state = new GraphicsPanelState(
                 initialFpsLimit,
-                upscalerOn,
-                upscalerModeIndex,
-                initSharp,
-                initPFX,
-                0,  // ReShade never persisted anything in the original either — always starts Off
-                graphicsReshadeStrength,
+                graphicsUpscalerEnabled,
+                graphicsUpscalerMode,
+                graphicsSharpnessPercent,
+                graphicsPostEffect,
+                graphicsEffectStrength,
                 lsfg
         );
 
@@ -2101,68 +2071,46 @@ public class XServerDisplayActivity extends AppCompatActivity {
             @Override
             public void onUpscalerToggled(boolean enabled) {
                 graphicsUpscalerEnabled = enabled;
-                if (vkRenderer != null) {
-                    vkRenderer.setFilterMode(enabled
-                            ? graphicsUpscalerModeIndex + 2
-                            : (container != null ? container.getRendererFilterMode() : 0));
-                }
-                autosaveGraphicsSettings();
+                applyGraphicsSettings(vkRenderer);
+                saveGraphicsFilter();
             }
 
             @Override
-            public void onUpscalerModeChanged(int index) {
-                graphicsUpscalerModeIndex = index;
-                if (vkRenderer != null && graphicsUpscalerEnabled) vkRenderer.setFilterMode(index + 2);
-                autosaveGraphicsSettings();
+            public void onUpscalerModeChanged(int mode) {
+                graphicsUpscalerMode = mode;
+                applyGraphicsSettings(vkRenderer);
+                saveGraphicsFilter();
             }
 
             @Override
             public void onSharpnessChanged(int percent) {
                 graphicsSharpnessPercent = percent;
-                if (vkRenderer != null) vkRenderer.setSharpness(percent / 100f);
+                applyGraphicsSettings(vkRenderer);
             }
 
             @Override
             public void onSharpnessCommitted(int percent) {
                 graphicsSharpnessPercent = percent;
-                autosaveGraphicsSettings();
+                saveGraphicsSetting("graphicsSharpness", percent);
             }
 
             @Override
-            public void onPostFxModeChanged(int index) {
-                graphicsPostFxModeIndex = index;
-                if (vkRenderer != null) vkRenderer.setPostFXMode(index);
-                autosaveGraphicsSettings();
+            public void onPostEffectChanged(int effect) {
+                graphicsPostEffect = effect;
+                applyGraphicsSettings(vkRenderer);
+                saveGraphicsSetting("graphicsPostFXMode", effect);
             }
 
             @Override
-            public void onReshadeEffectChanged(int index) {
-                // Mirrors ReshadeSidebarPanelView.applyEffect() exactly, including the
-                // effect-mode lookup table. ReShade itself is still never persisted — the
-                // original ReshadeSidebarPanelView never wrote to Container or Shortcut
-                // either, so this is session-only by design, not an oversight.
-                if (vkRenderer == null) return;
-                // Indices 0-11 are the original ReShade list (effectId 0, 10..20). Indices 12-16
-                // are applyVibrance/Curves/CASLite/Technicolor/Levels (effectId 5..9), which were
-                // implemented in window_postfx.frag but never reachable from any picker; wiring
-                // them here keeps this table in sync with GraphicsSidebarPanel's RESHADE_EFFECTS.
-                int[] effectModes = {0, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 5, 6, 7, 8, 9};
-                if (index <= 0 || index >= effectModes.length) {
-                    // ReShade's strength went into the shared sharpness; give the upscaler and
-                    // DLS theirs back, or they keep it until the slider is touched.
-                    vkRenderer.setSharpness(graphicsSharpnessPercent / 100f);
-                    vkRenderer.setPostFXMode(0);
-                    return;
-                }
-                vkRenderer.setFilterMode(0);
-                vkRenderer.setSharpness(graphicsReshadeStrength / 100f);
-                vkRenderer.setPostFXMode(effectModes[index]);
+            public void onEffectStrengthChanged(int percent) {
+                graphicsEffectStrength = percent;
+                applyGraphicsSettings(vkRenderer);
             }
 
             @Override
-            public void onReshadeStrengthChanged(int percent) {
-                graphicsReshadeStrength = percent;
-                if (vkRenderer != null) vkRenderer.setSharpness(percent / 100f);
+            public void onEffectStrengthCommitted(int percent) {
+                graphicsEffectStrength = percent;
+                saveGraphicsSetting("graphicsEffectStrength", percent);
             }
 
             @Override
@@ -2226,25 +2174,77 @@ public class XServerDisplayActivity extends AppCompatActivity {
         return container != null ? container.getExtra(key, "") : "";
     }
 
-    // Same shape as SidebarCleanupView's saveGraphicsState(): writes all three settings
-    // together, to the Shortcut when one exists so each shortcut keeps its own graphics
-    // preset, falling back to Container otherwise.
-    private void autosaveGraphicsSettings() {
-        String filter = String.valueOf(graphicsUpscalerEnabled ? graphicsUpscalerModeIndex + 2 : 0);
-        String sharp = String.valueOf(graphicsSharpnessPercent);
-        String post = String.valueOf(graphicsPostFxModeIndex);
+    private int readGraphicsInt(String key, int fallback) {
+        try {
+            return Integer.parseInt(readGraphicsExtra(key));
+        } catch (NumberFormatException ignored) {
+            return fallback;
+        }
+    }
 
+    private float readGraphicsPercent(String key, int fallback) {
+        try {
+            float value = Float.parseFloat(readGraphicsExtra(key));
+            return Float.isFinite(value) ? Math.max(0, Math.min(100, value)) : fallback;
+        } catch (NumberFormatException ignored) {
+            return fallback;
+        }
+    }
+
+    private int configuredGraphicsFilter() {
+        int fallback = shortcut != null ? shortcut.getRendererFilterMode()
+                : (container != null ? container.getRendererFilterMode() : 0);
+        return readGraphicsInt("graphicsFilterMode", fallback);
+    }
+
+    private static boolean isUpscalerMode(int mode) {
+        return mode >= 2 && mode <= 4;
+    }
+
+    private void loadGraphicsSettings() {
+        int filter = configuredGraphicsFilter();
+        graphicsUpscalerEnabled = isUpscalerMode(filter);
+        graphicsBaseFilter = graphicsUpscalerEnabled
+                ? (readGraphicsInt("graphicsBaseFilter", 0) == 1 ? 1 : 0)
+                : (filter == 1 ? 1 : 0);
+        int rememberedUpscaler = readGraphicsInt("graphicsUpscalerMode", 2);
+        graphicsUpscalerMode = graphicsUpscalerEnabled ? filter
+                : (isUpscalerMode(rememberedUpscaler) ? rememberedUpscaler : 2);
+        graphicsSharpnessPercent = Math.round(readGraphicsPercent("graphicsSharpness", 50));
+        graphicsPostEffect = readGraphicsInt("graphicsPostFXMode", 0);
+        graphicsEffectStrength = Math.round(readGraphicsPercent("graphicsEffectStrength", 65));
+    }
+
+    private void applyGraphicsSettings(NativeX11View renderer) {
+        if (renderer == null) return;
+        renderer.setGraphicsOptions(graphicsUpscalerEnabled ? graphicsUpscalerMode : graphicsBaseFilter,
+                graphicsSharpnessPercent / 100f, graphicsPostEffect, graphicsEffectStrength / 100f);
+    }
+
+    private void saveGraphicsFilter() {
+        putGraphicsSetting("graphicsFilterMode", graphicsUpscalerEnabled ? graphicsUpscalerMode : graphicsBaseFilter);
+        putGraphicsSetting("graphicsUpscalerMode", graphicsUpscalerMode);
+        putGraphicsSetting("graphicsBaseFilter", graphicsBaseFilter);
+        saveGraphicsSettings();
+    }
+
+    private void saveGraphicsSetting(String key, int value) {
+        putGraphicsSetting(key, value);
+        saveGraphicsSettings();
+    }
+
+    private void putGraphicsSetting(String key, int value) {
         if (shortcut != null) {
-            shortcut.putExtra("graphicsFilterMode", filter);
-            shortcut.putExtra("graphicsSharpness", sharp);
-            shortcut.putExtra("graphicsPostFXMode", post);
-            shortcut.putExtra("graphicsColorMode", "0");
+            shortcut.putExtra(key, String.valueOf(value));
+        } else if (container != null) {
+            container.putExtra(key, String.valueOf(value));
+        }
+    }
+
+    private void saveGraphicsSettings() {
+        if (shortcut != null) {
             shortcut.saveData();
         } else if (container != null) {
-            container.putExtra("graphicsFilterMode", filter);
-            container.putExtra("graphicsSharpness", sharp);
-            container.putExtra("graphicsPostFXMode", post);
-            container.putExtra("graphicsColorMode", "0");
             container.saveData();
         }
     }
@@ -2585,23 +2585,11 @@ public class XServerDisplayActivity extends AppCompatActivity {
         envVars.put("MESA_VK_WSI_DEBUG", current + "," + flag);
     }
 
-    // Texture sharpness "Auto" (dxwrapperConfig lodBias=auto): the mip LOD bias matching the spatial
-    // upscaler this game starts with (2 SGSR, 3 SGSR+, 4 Lanczos 2, 6 SGSR HQ); other filters give 0.
-    // Mode 7 (NIS) was removed and remaps to SGSR like everywhere else.
+    // Texture sharpness "Auto" applies a mip LOD bias for the spatial upscaler selected at startup.
     // DXVK reads it once at device creation, so a filter changed later in the sidebar applies next launch.
     private float autoTextureLodBias() {
         try {
-            int mode;
-            String saved = readGraphicsExtra("graphicsFilterMode");
-            if (!saved.isEmpty() && Integer.parseInt(saved) > 0) {
-                mode = Integer.parseInt(saved);
-            } else {
-                mode = shortcut != null ? shortcut.getRendererFilterMode()
-                        : (container != null ? container.getRendererFilterMode() : 0);
-            }
-            if (mode == 7) mode = 2;   // old saved NIS -> SGSR, same as the renderer's remap
-            boolean spatial = mode == 2 || mode == 3 || mode == 4 || mode == 6;
-            if (!spatial || xServer == null || xServer.screenInfo == null) return 0f;
+            if (!isUpscalerMode(configuredGraphicsFilter()) || xServer == null || xServer.screenInfo == null) return 0f;
             android.util.DisplayMetrics dm = new android.util.DisplayMetrics();
             getWindowManager().getDefaultDisplay().getRealMetrics(dm);
             return DXVKConfig.autoLodBias(xServer.screenInfo.width, xServer.screenInfo.height,

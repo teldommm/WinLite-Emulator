@@ -15,7 +15,7 @@ import androidx.compose.ui.unit.dp
 // content description work exactly as with the Material ones.
 //
 // Strokes are black and are recoloured by Icon(tint = ...). Icons are built lazily, once.
-// Path data is the original Tabler data, normalised so every command carries explicit arguments.
+// Tabler path data is normalised so every command carries explicit arguments.
 object TablerIcons {
     val Check: ImageVector by lazy {
         icon("Check",
@@ -223,6 +223,20 @@ object TablerIcons {
             "M4 17 v2 a2 2 0 0 0 2 2 h12 a2 2 0 0 0 2 -2 v-2",
             "M7 11 l5 5 l5 -5",
             "M12 4 l0 12")
+    }
+
+    // Custom Lossless Scaling mascot drawn to match the outline icon set.
+    val LosslessScalingDuck: ImageVector by lazy {
+        icon(
+            "LosslessScalingDuck",
+            "M18 9 h2.25 c1.9 0 1.15 2.5 -1 2.5 h-1.6 l-1.15 1.4 " +
+                "c1.2 1.2 1.8 2.65 1.65 4 c-0.2 1.85 -1.95 3.1 -4.25 3.1 h-4.8 " +
+                "c-3.45 0 -5.95 -2.35 -6.05 -5.7 c-0.05 -1.25 0.25 -2.55 0.9 -3.4 " +
+                "c0.4 -0.5 0.75 -0.4 1.2 0 c1.45 1.3 2.65 1.55 4.1 1.15 l2.2 -0.45 " +
+                "C10.7 10.85 10.2 9.95 10.2 9 a3.9 3.9 0 0 1 7.8 0 Z",
+            "M15.2 8.5 h0.01",
+            "M7.4 15.1 c1.5 1.5 3.6 1.8 5.4 0.7"
+        )
     }
 
     val CloudUpload: ImageVector by lazy {

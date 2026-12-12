@@ -231,7 +231,7 @@ internal fun SettingsScreen(model: SettingsModel, callbacks: SettingsCallbacks) 
             }
             item("lossless-dll") {
                 NavigationRow(
-                    TablerIcons.Download,
+                    TablerIcons.LosslessScalingDuck,
                     uiStr(R.string.ui_lsfg_import),
                     uiStr(losslessSubtitle),
                     enabled = !importing

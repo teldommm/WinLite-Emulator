@@ -835,7 +835,9 @@ void NativeScreen::Worker() {
         bool changed = false;
         {
             std::lock_guard lock(state);
-            if (dirty && sceneCurrent && !surfaceDirty && !optionsDirty && !stop) {
+            // This latch only consumes scene updates. Visual options must keep the
+            // worker awake so it can apply them before drawing the next frame.
+            if (dirty && sceneCurrent && !surfaceDirty && !optionsDirty && !visualDirty && !stop) {
                 refreshed.desktopSize = latest.desktopSize;
                 refreshed.keyboardOffset = keyboardOffset;
                 refreshed.frameGenSourceFrames = latest.frameGenSourceFrames;

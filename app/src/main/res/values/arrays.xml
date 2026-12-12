@@ -24,7 +24,7 @@
     </string-array>
     <string-array name="wrapper_graphics_driver_version_entries">
         <item>System</item>
-        <item>v863</item>
+        <item>v886.6</item>
         <item>turnip26.2-v2</item>
     </string-array>
     <string-array name="audio_driver_entries">

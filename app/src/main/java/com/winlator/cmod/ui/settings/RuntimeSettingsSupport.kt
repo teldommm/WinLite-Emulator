@@ -301,13 +301,9 @@ private suspend fun loadSettingsCatalogUncached(
 
     val adreno = catalog.adrenotools()
     val rendererDrivers = linkedMapOf("system" to "System")
-    val driverOptions = linkedMapOf<String, DriverOption>()
-
-    context.resources.getStringArray(R.array.wrapper_graphics_driver_version_entries).forEach { version ->
-        if (version.equals("System", ignoreCase = true) || GPUInformation.isDriverSupported(version, context)) {
-            driverOptions[version.lowercase()] = DriverOption(version, version, true)
-        }
-    }
+    // enumerateRendererDrivers includes bundled drivers. Probing each one here can
+    // crash the UI process inside an incompatible Vulkan ICD, even when unselected.
+    val driverOptions = linkedMapOf("system" to DriverOption("System", "System", true))
     runCatching { adreno.enumerateRendererDrivers() }.getOrNull().orEmpty().forEach { id ->
         val label = listOf(adreno.getDriverName(id), adreno.getDriverVersion(id))
             .filter { it.isNotBlank() }
@@ -799,6 +795,50 @@ internal fun SettingToggle(
             onCheckedChange = null,
             enabled = enabled,
             colors = accentSwitchColors()
+        )
+    }
+}
+
+@Composable
+internal fun VulkanExtensionsSetting(
+    context: Context,
+    driver: String,
+    blacklisted: String,
+    onChanged: (String) -> Unit
+) {
+    // v863 can crash in native code during enumeration. Keep its blacklist editable
+    // without loading the driver, including when reopening a saved configuration.
+    val extensions = remember(driver) {
+        // The bundled ID is v863. Imported packages use the metadata name (v863.1).
+        if (driver.substringBefore('.').equals("v863", ignoreCase = true)) return@remember emptyList<String>()
+        runCatching { GPUInformation.enumerateExtensions(driver, context).toList().sorted() }.getOrDefault(emptyList())
+    }
+    if (extensions.isEmpty()) {
+        SettingText(uiStr(R.string.ui_disabled_vulkan_extensions), blacklisted, 2) { onChanged(it.replace(" ", "")) }
+        return
+    }
+    val disabled = parseExtensionBlacklist(blacklisted)
+    val enabledCount = extensions.count { it !in disabled }
+    var showDialog by remember(driver) { mutableStateOf(false) }
+    Surface(
+        onClick = { showDialog = true },
+        color = Color.Transparent,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 11.dp)) {
+            Text(uiStr(R.string.ui_vulkan_extensions), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(uiStr(R.string.ui_of_enabled, enabledCount, extensions.size), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium)
+        }
+    }
+    if (showDialog) {
+        VulkanExtensionsDialog(
+            extensions = extensions,
+            blacklisted = blacklisted,
+            onDismiss = { showDialog = false },
+            onDone = {
+                showDialog = false
+                onChanged(it)
+            }
         )
     }
 }

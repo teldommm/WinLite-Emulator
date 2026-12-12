@@ -113,8 +113,7 @@ import com.winlator.cmod.ui.settings.SettingsCard
 import com.winlator.cmod.ui.settings.SettingsCatalog
 import com.winlator.cmod.ui.settings.SettingsDivider
 import com.winlator.cmod.ui.settings.WineRuntimeOption
-import com.winlator.cmod.ui.settings.VulkanExtensionsDialog
-import com.winlator.cmod.ui.settings.parseExtensionBlacklist
+import com.winlator.cmod.ui.settings.VulkanExtensionsSetting
 import com.winlator.cmod.ui.settings.dxvkAsyncMode
 import com.winlator.cmod.ui.settings.filterDxvkForVkd3d
 import com.winlator.cmod.ui.settings.installAdrenoDriver
@@ -908,7 +907,7 @@ private fun ContainerCategoryV2(
                         s.graphics("version", it)
                     }
                     SettingsDivider()
-                    ContainerVulkanExtensionsV2(context, s.driverVersion, s.blacklistedExtensions) {
+                    VulkanExtensionsSetting(context, s.driverVersion, s.blacklistedExtensions) {
                         s.graphics("blacklistedExtensions", it)
                     }
                     SettingsDivider()
@@ -1128,46 +1127,6 @@ private fun ContainerCategoryV2(
                 com.winlator.cmod.ui.components.WindowsComponentsRow(s.editing)
             }
         }
-    }
-}
-
-@Composable
-private fun ContainerVulkanExtensionsV2(
-    context: Context,
-    driver: String,
-    blacklisted: String,
-    onChanged: (String) -> Unit
-) {
-    val extensions = remember(driver) {
-        runCatching { GPUInformation.enumerateExtensions(driver, context).toList().sorted() }.getOrDefault(emptyList())
-    }
-    if (extensions.isEmpty()) {
-        SettingText(uiStr(R.string.ui_disabled_vulkan_extensions), blacklisted, 2) { onChanged(it.replace(" ", "")) }
-        return
-    }
-    val disabled = parseExtensionBlacklist(blacklisted)
-    val enabledCount = extensions.count { it !in disabled }
-    var showDialog by remember { mutableStateOf(false) }
-    Surface(
-        onClick = { showDialog = true },
-        color = Color.Transparent,
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 11.dp)) {
-            Text(uiStr(R.string.ui_vulkan_extensions), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text(uiStr(R.string.ui_of_enabled, enabledCount, extensions.size), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium)
-        }
-    }
-    if (showDialog) {
-        VulkanExtensionsDialog(
-            extensions = extensions,
-            blacklisted = blacklisted,
-            onDismiss = { showDialog = false },
-            onDone = {
-                showDialog = false
-                onChanged(it)
-            }
-        )
     }
 }
 

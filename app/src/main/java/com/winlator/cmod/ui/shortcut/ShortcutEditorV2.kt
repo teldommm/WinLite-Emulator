@@ -114,8 +114,7 @@ import com.winlator.cmod.ui.settings.DriverOption
 import com.winlator.cmod.ui.settings.DxvkAsyncMode
 import com.winlator.cmod.ui.settings.EnvironmentVariablesEditor
 import com.winlator.cmod.ui.settings.GpuSpoofSettingRow
-import com.winlator.cmod.ui.settings.VulkanExtensionsDialog
-import com.winlator.cmod.ui.settings.parseExtensionBlacklist
+import com.winlator.cmod.ui.settings.VulkanExtensionsSetting
 import com.winlator.cmod.ui.settings.DDrawWrapperChoice
 import com.winlator.cmod.ui.settings.SettingChoice
 import com.winlator.cmod.ui.settings.SettingDriverChoice
@@ -1088,7 +1087,7 @@ private fun ShortcutCategoryV2(
                     }
                 }
                 SettingsDivider()
-                ShortcutVulkanExtensionsV2(context, s.driverVersion, s.blacklistedExtensions) {
+                VulkanExtensionsSetting(context, s.driverVersion, s.blacklistedExtensions) {
                     s.blacklistedExtensions = it; s.graphics("blacklistedExtensions", it)
                 }
                 RevealSection(visible = isTurnipDriver(s.driverVersion)) {
@@ -1422,44 +1421,6 @@ private fun ExecArgumentsEditorV2(value: String, onChanged: (String) -> Unit) {
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun ShortcutVulkanExtensionsV2(context: Context, driver: String, blacklisted: String, onChanged: (String) -> Unit) {
-    val extensions = remember(driver) { runCatching { GPUInformation.enumerateExtensions(driver, context).toList().sorted() }.getOrDefault(emptyList()) }
-    if (extensions.isEmpty()) {
-        SettingText(uiStr(R.string.ui_disabled_vulkan_extensions), blacklisted, 2) { onChanged(it.replace(" ", "")) }
-        return
-    }
-    val disabled = parseExtensionBlacklist(blacklisted)
-    val enabledCount = extensions.count { it !in disabled }
-    var showDialog by remember { mutableStateOf(false) }
-    Surface(
-        onClick = { showDialog = true },
-        color = Color.Transparent,
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 11.dp)) {
-            Text(uiStr(R.string.ui_vulkan_extensions), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text(uiStr(R.string.ui_of_enabled, enabledCount, extensions.size), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Medium)
-        }
-    }
-    // Was ThemedAlertHost.multiChoice: that inserts its overlay into the hosting Activity's
-    // android.R.id.content, which sits *behind* the separate full-screen ComponentDialog window
-    // this editor is shown in (see ShortcutSettingsComposeDialog) — so tapping this row never
-    // showed anything. ThemedDialog uses Compose's own Dialog(), which attaches to whichever
-    // window is currently hosting the composition, so it renders correctly here too.
-    if (showDialog) {
-        VulkanExtensionsDialog(
-            extensions = extensions,
-            blacklisted = blacklisted,
-            onDismiss = { showDialog = false },
-            onDone = {
-                showDialog = false
-                onChanged(it)
-            }
-        )
     }
 }
 

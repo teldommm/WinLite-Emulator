@@ -70,7 +70,6 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
@@ -107,7 +106,6 @@ import androidx.compose.foundation.clickable
 import com.winlator.cmod.ui.theme.WinZShapes
 import com.winlator.cmod.ui.theme.hairlineColor
 import com.winlator.cmod.ui.theme.dividerColor
-import androidx.compose.animation.animateColorAsState
 import com.winlator.cmod.ui.theme.FadeInOnShow
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.scaleOut
@@ -120,11 +118,11 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.updateTransition
-import com.winlator.cmod.ui.theme.SlidingPillHost
+import com.winlator.cmod.ui.theme.FilterPillChip
+import com.winlator.cmod.ui.theme.FilterPillRow
 import com.winlator.cmod.ui.theme.SlidingPillState
 import com.winlator.cmod.ui.theme.WinZMotion
 import com.winlator.cmod.ui.theme.rememberSlidingPillState
-import com.winlator.cmod.ui.theme.slidingPillTarget
 import com.winlator.cmod.ui.theme.TablerIcons
 import com.winlator.cmod.ui.theme.DialogSystemBarsPolicy
 
@@ -307,7 +305,6 @@ internal fun LibraryRoot(
     }
 }
 
-private val LIBRARY_CHIP_SPACING = 8.dp
 private val LibraryHeaderActionWidth = 54.dp
 private const val LIBRARY_HEADER_FADE_IN_MS = 170
 private const val LIBRARY_HEADER_FADE_OUT_MS = 90
@@ -486,17 +483,6 @@ private fun LibraryTopIcon(icon: ImageVector, description: String, size: Dp, cli
     }
 }
 
-// Fill of small controls that sit over the content: the selected All / Favorites / Recent chip and
-// the back arrow of the game page. It used to be the opaque surfaceVariant, a dark slab (near-black on
-// AMOLED) that hid whatever is behind it, e.g. the artwork. Now a translucent tint of the text colour
-// - light on the dark themes, dark on White - so the backdrop shows through. Raise the alphas for a
-// stronger highlight; both controls follow.
-@Composable
-internal fun translucentControlFill(): Color {
-    val light = MaterialTheme.colorScheme.background.luminance() > .65f
-    return MaterialTheme.colorScheme.onSurface.copy(alpha = if (light) 0.06f else 0.10f)
-}
-
 // Shown text of a filter; the enum name stays the saved state (rememberSaveable).
 @Composable
 internal fun libraryFilterLabel(filter: LibraryFilter): String = when (filter) {
@@ -505,11 +491,6 @@ internal fun libraryFilterLabel(filter: LibraryFilter): String = when (filter) {
     LibraryFilter.Recent -> stringResource(R.string.ui_filter_recent)
 }
 
-// All / Favorites / Recent: one translucent pill slides between the chips (SlidingPillHost); the
-// chips themselves stay transparent and only cross-fade their text colour.
-// Corner radius of the pill = WinZShapes.Medium (same 14dp as the landscape nav / status cards).
-private val LIBRARY_CHIP_PILL_RADIUS = 14.dp
-
 @Composable
 private fun LibraryFilterChips(
     filter: LibraryFilter,
@@ -517,45 +498,9 @@ private fun LibraryFilterChips(
     onFilter: (LibraryFilter) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    SlidingPillHost(
-        state = pill,
-        selectedKey = filter,
-        color = translucentControlFill(),
-        cornerRadius = LIBRARY_CHIP_PILL_RADIUS,
-        modifier = modifier
-    ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(LIBRARY_CHIP_SPACING)) {
-            LibraryFilter.values().forEach { option ->
-                LibraryFilterChip(pill, option, libraryFilterLabel(option), option == filter) { onFilter(option) }
-            }
-        }
-    }
-}
-
-@Composable
-private fun LibraryFilterChip(pill: SlidingPillState, key: LibraryFilter, label: String, selected: Boolean, click: () -> Unit) {
-    val content by animateColorAsState(
-        if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-        animationSpec = tween(WinZMotion.DurationSelectionTint),
-        label = "libraryChipTint"
-    )
-    val outline by animateColorAsState(
-        if (selected) MaterialTheme.colorScheme.primary.copy(alpha = .55f) else hairlineColor(),
-        animationSpec = tween(WinZMotion.DurationSelectionTint),
-        label = "libraryChipOutline"
-    )
-    Surface(
-        onClick = click,
-        shape = WinZShapes.Medium,
-        color = Color.Transparent,
-        contentColor = content,
-        border = BorderStroke(1.dp, outline)
-    ) {
-        // The target sits on the content, not on the Surface's modifier: a clickable Surface pads
-        // itself up to the 48dp touch target OUTSIDE its border, so a target on the Surface would
-        // make the pill taller than the outlined chip.
-        Box(Modifier.slidingPillTarget(pill, key)) {
-            Text(label, Modifier.padding(horizontal = 15.dp, vertical = 8.dp), style = MaterialTheme.typography.labelLarge)
+    FilterPillRow(pill, filter, modifier) {
+        LibraryFilter.values().forEach { option ->
+            FilterPillChip(pill, option, libraryFilterLabel(option), option == filter) { onFilter(option) }
         }
     }
 }

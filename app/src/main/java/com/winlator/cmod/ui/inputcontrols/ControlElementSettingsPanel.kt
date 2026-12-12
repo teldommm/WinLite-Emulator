@@ -7,6 +7,7 @@ import com.winlator.cmod.ui.uiStr
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.semantics.Role
 import android.graphics.Bitmap
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -58,6 +59,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -73,6 +76,7 @@ import kotlin.math.roundToInt
 import com.winlator.cmod.ui.theme.hairlineColor
 import com.winlator.cmod.ui.theme.tabularNumbers
 import com.winlator.cmod.ui.theme.TablerIcons
+import com.winlator.cmod.ui.theme.WinZMotion
 
 enum class ControlElementIconTint { NONE, INVERT, BLUE }
 
@@ -473,6 +477,11 @@ private fun IconRow(icons: List<ControlElementIcon>, cb: ControlElementSettingsC
         horizontalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         items(icons, key = { it.key }) { icon ->
+            val outline by animateColorAsState(
+                if (icon.selected) accent else accent.copy(alpha = 0f),
+                animationSpec = WinZMotion.standard(WinZMotion.DurationSelectionTint),
+                label = "icon selection outline"
+            )
             val colorFilter = when (icon.tint) {
                 ControlElementIconTint.NONE -> null
                 // Not a theme color: this previews how the built-in icon is actually drawn on the
@@ -494,7 +503,8 @@ private fun IconRow(icons: List<ControlElementIcon>, cb: ControlElementSettingsC
                     .size(44.dp)
                     .clip(shape)
                     .background(MaterialTheme.colorScheme.surfaceVariant)
-                    .then(if (icon.selected) Modifier.border(2.dp, accent, shape) else Modifier)
+                    .border(2.dp, outline, shape)
+                    .semantics { selected = icon.selected }
                     .combinedClickable(
                         onClick = { cb.onIconSelected(icon.key) },
                         onLongClick = if (icon.longPressable) ({ cb.onIconLongPress(icon.key) }) else null

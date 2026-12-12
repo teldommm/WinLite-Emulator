@@ -50,7 +50,7 @@ import com.winlator.cmod.ui.theme.dividerColor
 import com.winlator.cmod.ui.theme.hairlineColor
 import com.winlator.cmod.ui.theme.DialogSystemBarsPolicy
 import com.winlator.cmod.ui.SidebarChoiceItem
-import com.winlator.cmod.ui.library.translucentControlFill
+import com.winlator.cmod.ui.theme.translucentControlFill
 import androidx.compose.foundation.border
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.focusRequester

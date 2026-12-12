@@ -9,7 +9,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.fadeIn
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.items
 import kotlinx.coroutines.delay
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -81,9 +81,6 @@ import com.winlator.cmod.ui.theme.hairlineColor
 import com.winlator.cmod.ui.theme.WinZProgressBar
 import com.winlator.cmod.ui.theme.WinZSpinner
 import com.winlator.cmod.ui.theme.TablerIcons
-import com.winlator.cmod.ui.theme.DEFAULT_REVEAL_ROWS
-import com.winlator.cmod.ui.theme.RevealOnEnter
-import com.winlator.cmod.ui.theme.rememberInitialListFade
 
 private val bundledRuntimeId = "bundled:${ProtonPackageManager.DEFAULT_IDENTIFIER}"
 private val bundledRuntimeName = ProtonPackageManager.getPackage(ProtonPackageManager.DEFAULT_IDENTIFIER)?.title
@@ -220,8 +217,6 @@ internal fun OnboardingComponentsScreen(
     }
     val showBundled = category == "Recommended" || category == "Wine & Proton"
     val showLocalInstallProgress = installing == "local"
-    val revealRows = if (managerMode) 0 else DEFAULT_REVEAL_ROWS
-    val catalogFade = if (managerMode) rememberInitialListFade(all.isNotEmpty()) else Modifier
 
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         if (landscape) {
@@ -251,8 +246,6 @@ internal fun OnboardingComponentsScreen(
                 installingProgress,
                 cb,
                 Modifier.weight(1f).fillMaxWidth(),
-                revealRows = revealRows,
-                catalogFade = catalogFade,
                 contentPadding = PaddingValues(start = 22.dp, end = 22.dp, bottom = 12.dp)
             ) {
                 if (showBundled) item(key = "bundled-runtime") {
@@ -285,7 +278,6 @@ internal fun OnboardingComponentsScreen(
             // Opened from Settings (manager mode): a top bar with a back arrow, like Containers,
             // instead of the first-run wizard's Back/Done footer.
             if (managerMode) ManagerTopBar(onBack)
-            val revealed = remember { HashSet<String>() }
             LazyColumn(
                 modifier = Modifier.weight(1f).fillMaxWidth(),
                 // Manager mode: 12dp under the 64dp top bar, same as the Containers list, so the
@@ -329,18 +321,12 @@ internal fun OnboardingComponentsScreen(
                         )
                     }
                 }
-                if (all.isEmpty()) item(key = "loading") { Box(Modifier.animateItem()) { LoadingCard() } }
-                else itemsIndexed(visible, key = { _, c -> c.id }) { index, component ->
-                    RevealOnEnter(component.id, index, revealed, Modifier.animateItem(fadeInSpec = null).then(catalogFade), revealRows) {
-                        ComponentCard(
-                            component,
-                            installing == component.id,
-                            installing != null,
-                            installingLabel,
-                            installingProgress,
-                            cb
-                        )
+                if (all.isEmpty()) {
+                    item(key = "loading") {
+                        Box(Modifier.animateItem(fadeOutSpec = null)) { LoadingCard() }
                     }
+                } else {
+                    componentRows(visible, installing, installingLabel, installingProgress, cb)
                 }
                 if (!managerMode && !hasInstalledRuntime) {
                     item(key = "runtime-hint") {
@@ -377,35 +363,59 @@ private fun ComponentList(
     installingProgress: Int,
     cb: OnboardingCallbacks,
     modifier: Modifier,
-    revealRows: Int,
-    catalogFade: Modifier,
     contentPadding: PaddingValues = PaddingValues(bottom = 8.dp),
     header: LazyListScope.() -> Unit = {}
 ) {
-    val revealed = remember { HashSet<String>() }
     LazyColumn(modifier, contentPadding = contentPadding, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         header()
-        if (loading) item(key = "loading") { Box(Modifier.animateItem()) { LoadingCard() } }
-        else if (list.isEmpty()) item(key = "empty") {
-            Surface(Modifier.fillMaxWidth().animateItem(), shape = WinZShapes.Medium, color = MaterialTheme.colorScheme.surface) {
-                Text(
-                    uiStr(R.string.ui_no_components_available_in_this_category),
-                    Modifier.padding(16.dp),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+        if (loading) {
+            item(key = "loading") {
+                Box(Modifier.animateItem(fadeOutSpec = null)) { LoadingCard() }
             }
+        } else if (list.isEmpty()) {
+            item(key = "empty") {
+                Surface(
+                    Modifier.fillMaxWidth().animateItem(fadeOutSpec = null),
+                    shape = WinZShapes.Medium,
+                    color = MaterialTheme.colorScheme.surface
+                ) {
+                    Text(
+                        uiStr(R.string.ui_no_components_available_in_this_category),
+                        Modifier.padding(16.dp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        } else {
+            componentRows(list, installing, installingLabel, installingProgress, cb)
         }
-        else itemsIndexed(list, key = { _, c -> c.id }) { index, component ->
-            RevealOnEnter(component.id, index, revealed, Modifier.animateItem(fadeInSpec = null).then(catalogFade), revealRows) {
-                ComponentCard(
-                    component,
-                    installing == component.id,
-                    installing != null,
-                    installingLabel,
-                    installingProgress,
-                    cb
-                )
-            }
+    }
+}
+
+private fun LazyListScope.componentRows(
+    list: List<OnboardingComponent>,
+    installing: String?,
+    installingLabel: String?,
+    installingProgress: Int,
+    cb: OnboardingCallbacks
+) {
+    items(list, key = { it.id }) { component ->
+        // Each source can add rows after the first catalog update.
+        Box(
+            Modifier.animateItem(
+                fadeInSpec = WinZMotion.enter(WinZMotion.DurationS),
+                placementSpec = WinZMotion.standard(),
+                fadeOutSpec = WinZMotion.exit()
+            )
+        ) {
+            ComponentCard(
+                component,
+                installing == component.id,
+                installing != null,
+                installingLabel,
+                installingProgress,
+                cb
+            )
         }
     }
 }

@@ -6,7 +6,6 @@ import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.SizeTransform
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
@@ -30,7 +29,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -67,16 +65,15 @@ import androidx.compose.ui.unit.dp
 import com.winlator.cmod.R
 import com.winlator.cmod.inputcontrols.ControlAppearance.Layer
 import com.winlator.cmod.ui.theme.DialogButtonTone
+import com.winlator.cmod.ui.theme.FilterPillChip
+import com.winlator.cmod.ui.theme.FilterPillRow
 import com.winlator.cmod.ui.theme.RevealSection
-import com.winlator.cmod.ui.theme.SlidingPillHost
 import com.winlator.cmod.ui.theme.TablerIcons
 import com.winlator.cmod.ui.theme.ThemedDialogActionRow
 import com.winlator.cmod.ui.theme.ThemedDialogButton
 import com.winlator.cmod.ui.theme.WinZMotion
 import com.winlator.cmod.ui.theme.accentSliderColors
-import com.winlator.cmod.ui.theme.controlAccentColor
 import com.winlator.cmod.ui.theme.rememberSlidingPillState
-import com.winlator.cmod.ui.theme.slidingPillTarget
 import com.winlator.cmod.ui.theme.tabularNumbers
 import com.winlator.cmod.ui.uiStr
 import kotlin.math.roundToInt
@@ -216,34 +213,9 @@ internal fun ColumnScope.AppearancePanelContent(
 @Composable
 private fun PreviewStatePicker(pressed: Boolean, onPressed: (Boolean) -> Unit) {
     val pill = rememberSlidingPillState()
-    val accent = controlAccentColor()
-    SlidingPillHost(
-        state = pill,
-        selectedKey = pressed,
-        color = MaterialTheme.colorScheme.primaryContainer,
-        cornerRadius = 10.dp,
-        borderColor = accent,
-        modifier = Modifier.selectableGroup().clip(MaterialTheme.shapes.small)
-            .background(MaterialTheme.colorScheme.surfaceVariant)
-    ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-            for (option in listOf(false, true)) {
-                val selected = pressed == option
-                val tint by animateColorAsState(
-                    if (selected) accent else MaterialTheme.colorScheme.onSurfaceVariant,
-                    animationSpec = WinZMotion.standard(WinZMotion.DurationSelectionTint),
-                    label = "preview selection"
-                )
-                Text(
-                    uiStr(if (option) R.string.ui_appearance_pressed else R.string.ui_appearance_idle),
-                    modifier = Modifier.slidingPillTarget(pill, option).clip(MaterialTheme.shapes.small)
-                        .selectable(selected, role = Role.RadioButton, onClick = { onPressed(option) })
-                        .padding(horizontal = 10.dp, vertical = 7.dp),
-                    color = tint,
-                    style = MaterialTheme.typography.labelLarge
-                )
-            }
-        }
+    FilterPillRow(pill, pressed, Modifier.selectableGroup()) {
+        FilterPillChip(pill, false, uiStr(R.string.ui_appearance_idle), !pressed) { onPressed(false) }
+        FilterPillChip(pill, true, uiStr(R.string.ui_appearance_pressed), pressed) { onPressed(true) }
     }
 }
 

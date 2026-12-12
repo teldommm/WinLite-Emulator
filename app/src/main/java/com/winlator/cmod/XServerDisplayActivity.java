@@ -1493,7 +1493,7 @@ public class XServerDisplayActivity extends AppCompatActivity {
         vkRenderer.setOnLsfgRejected(() -> {
             lsfg.setEnabled(false);
             saveLsfgSettings(lsfg, false);
-            Toast.makeText(this, R.string.ui_lsfg_unavailable, Toast.LENGTH_SHORT).show();
+            WinToast.show(this, R.string.ui_lsfg_unavailable);
         });
         applyLsfgSettings(vkRenderer, lsfg);
 
@@ -2131,7 +2131,7 @@ public class XServerDisplayActivity extends AppCompatActivity {
             java.io.File cache = LosslessScaling.resolveCacheFile(this, true);
             if (cache == null) {
                 settings.setEnabled(false);
-                Toast.makeText(this, R.string.ui_lsfg_import_required, Toast.LENGTH_SHORT).show();
+                WinToast.show(this, R.string.ui_lsfg_import_required);
             } else {
                 cachePath = cache.getAbsolutePath();
             }

@@ -1,6 +1,5 @@
 package com.winlator.cmod.ui.settings
 
-import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.rememberCoroutineScope
@@ -99,6 +98,7 @@ import com.winlator.cmod.core.RemoteSources
 import com.winlator.cmod.ui.theme.dividerColor
 import com.winlator.cmod.ui.theme.TablerIcons
 import com.winlator.cmod.ui.theme.DialogSystemBarsPolicy
+import com.winlator.cmod.ui.toast.WinToast
 
 @Immutable
 data class SettingChoice(val id: String, val name: String)
@@ -175,6 +175,7 @@ internal fun SettingsScreen(model: SettingsModel, callbacks: SettingsCallbacks) 
                     if (status == LosslessScaling.STATUS_OK) ready = true
                     val message = when (status) {
                         LosslessScaling.STATUS_OK -> R.string.ui_lsfg_import_ready
+                        LosslessScaling.STATUS_NOT_INSTALLED,
                         LosslessScaling.STATUS_UNREADABLE_FILE -> R.string.ui_lsfg_import_unreadable
                         LosslessScaling.STATUS_NOT_PORTABLE_EXECUTABLE -> R.string.ui_lsfg_import_invalid_dll
                         LosslessScaling.STATUS_MISSING_SHADERS -> R.string.ui_lsfg_import_missing_shaders
@@ -182,7 +183,7 @@ internal fun SettingsScreen(model: SettingsModel, callbacks: SettingsCallbacks) 
                         LosslessScaling.STATUS_TRANSLATION_FAILED -> R.string.ui_lsfg_import_translation_failed
                         else -> R.string.ui_lsfg_import_cache_error
                     }
-                    Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                    WinToast.show(context, uiStr(message))
                 } finally {
                     importing = false
                 }

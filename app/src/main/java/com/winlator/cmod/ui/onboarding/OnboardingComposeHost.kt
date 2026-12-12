@@ -74,7 +74,7 @@ class OnboardingComposeController internal constructor(
     internal val coreProgress: MutableState<Int>,
     internal val bundledWineInstalled: MutableState<Boolean>,
     internal val bundledWineInUse: MutableState<Boolean>,
-    internal val components: MutableState<List<OnboardingComponent>>,
+    internal val components: MutableState<List<OnboardingComponent>?>,
     internal val installingId: MutableState<String?>,
     internal val installingLabel: MutableState<String?>,
     internal val installingProgress: MutableState<Int>,
@@ -133,7 +133,7 @@ object OnboardingComposeHost {
         mutableStateOf(initialCoreProgress),
         mutableStateOf(initialBundledWineInstalled),
         mutableStateOf(initialBundledWineInUse),
-        mutableStateOf<List<OnboardingComponent>>(emptyList()),
+        mutableStateOf<List<OnboardingComponent>?>(null),
         mutableStateOf<String?>(null),
         mutableStateOf<String?>(null),
         mutableStateOf(-1),
@@ -263,7 +263,8 @@ private fun OnboardingFlow(
     val progress: State<Int> = state.coreProgress
     val bundledInstalled: State<Boolean> = state.bundledWineInstalled
     val bundledInUse: State<Boolean> = state.bundledWineInUse
-    val components: State<List<OnboardingComponent>> = state.components
+    val catalog = state.components.value
+    val components = catalog.orEmpty()
     val installing: State<String?> = state.installingId
     val installingLabel: State<String?> = state.installingLabel
     val installingProgress: State<Int> = state.installingProgress
@@ -275,7 +276,7 @@ private fun OnboardingFlow(
         mutableStateOf(if (managerMode) OnboardingPage.Components else OnboardingPage.Theme)
     }
 
-    val hasInstalledRuntime = bundledInstalled.value || components.value.any {
+    val hasInstalledRuntime = bundledInstalled.value || components.any {
         it.installed && (it.type == "Wine" || it.type == "Proton") && !it.runtimeIdentifier.isNullOrBlank()
     }
 
@@ -327,7 +328,8 @@ private fun OnboardingFlow(
             progress = progress,
             bundledInstalled = bundledInstalled,
             bundledInUse = bundledInUse,
-            all = components.value,
+            all = components,
+            catalogLoading = catalog == null,
             installing = installing.value,
             installingLabel = installingLabel.value,
             installingProgress = installingProgress.value,
@@ -346,7 +348,7 @@ private fun OnboardingFlow(
         )
 
         OnboardingPage.Runtime -> OnboardingRuntimeSelectionScreen(
-            components = components.value,
+            components = components,
             bundledInstalled = bundledInstalled.value,
             preparing = containerPreparing.value,
             onBack = { page = OnboardingPage.Components },

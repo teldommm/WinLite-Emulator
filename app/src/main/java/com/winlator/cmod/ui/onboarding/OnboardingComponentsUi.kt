@@ -179,6 +179,7 @@ internal fun OnboardingComponentsScreen(
     bundledInstalled: State<Boolean>,
     bundledInUse: State<Boolean>,
     all: List<OnboardingComponent>,
+    catalogLoading: Boolean,
     installing: String?,
     installingLabel: String?,
     installingProgress: Int,
@@ -240,7 +241,7 @@ internal fun OnboardingComponentsScreen(
             Spacer(Modifier.height(10.dp))
             ComponentList(
                 visible,
-                all.isEmpty(),
+                catalogLoading,
                 installing,
                 installingLabel,
                 installingProgress,
@@ -321,10 +322,8 @@ internal fun OnboardingComponentsScreen(
                         )
                     }
                 }
-                if (all.isEmpty()) {
-                    item(key = "loading") {
-                        Box(Modifier.animateItem(fadeOutSpec = null)) { LoadingCard() }
-                    }
+                if (catalogLoading) {
+                    catalogLoadingRow()
                 } else {
                     componentRows(visible, installing, installingLabel, installingProgress, cb)
                 }
@@ -369,9 +368,7 @@ private fun ComponentList(
     LazyColumn(modifier, contentPadding = contentPadding, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         header()
         if (loading) {
-            item(key = "loading") {
-                Box(Modifier.animateItem(fadeOutSpec = null)) { LoadingCard() }
-            }
+            catalogLoadingRow()
         } else if (list.isEmpty()) {
             item(key = "empty") {
                 Surface(
@@ -389,6 +386,12 @@ private fun ComponentList(
         } else {
             componentRows(list, installing, installingLabel, installingProgress, cb)
         }
+    }
+}
+
+private fun LazyListScope.catalogLoadingRow() {
+    item(key = "loading") {
+        Box(Modifier.animateItem(fadeOutSpec = null)) { CatalogLoadingIndicator() }
     }
 }
 
@@ -772,22 +775,26 @@ private fun InstallProgressCard(label: String?, progress: Int) {
 }
 
 @Composable
-private fun LoadingCard() {
-    // The catalog usually arrives within a few frames. Showing the card straight away made it
-    // flash for a split second before the list popped in, so it only appears (with a fade) if the
-    // load actually takes a moment.
+private fun CatalogLoadingIndicator() {
+    // Keep fast loads from briefly flashing the status.
     var visible by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         delay(300)
         visible = true
     }
     AnimatedVisibility(visible, enter = fadeIn(tween(250))) {
-        Surface(Modifier.fillMaxWidth(), shape = WinZShapes.Medium, color = MaterialTheme.colorScheme.surface) {
-            Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                WinZSpinner(22.dp, 3.dp)
-                Spacer(Modifier.width(12.dp))
-                Text(uiStr(R.string.ui_loading_component_catalog))
-            }
+        Row(
+            Modifier.fillMaxWidth().padding(vertical = 12.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            WinZSpinner(18.dp, 3.dp)
+            Spacer(Modifier.width(8.dp))
+            Text(
+                uiStr(R.string.ui_loading_component_catalog),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodyMedium
+            )
         }
     }
 }

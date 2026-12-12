@@ -34,7 +34,9 @@ import com.winlator.cmod.xenvironment.ImageFsInstaller;
 
 import java.io.InputStream;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
+import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -79,6 +81,7 @@ public class ComponentCatalogController {
     private final AtomicInteger loadGeneration = new AtomicInteger();
     private final AtomicInteger syncSequence = new AtomicInteger();
     private final ArrayList<ComponentEntry> catalog = new ArrayList<>();
+    private boolean initialContentsRefreshFinished;
     private ComponentCatalog componentCatalog;
 
     private SharedPreferences preferences;
@@ -132,9 +135,7 @@ public class ComponentCatalogController {
         return preferences;
     }
 
-    // Call once the compose controller is attached: loadCatalog() shows what is installed first
-    // (read off the UI thread) and then refreshes every source from the network; the core install
-    // starts here if it isn't done.
+    // Load the catalog and start the core installation on separate paths.
     public void start() {
         loadCatalog();
         if (!coreReady) startCoreInstallation();
@@ -317,19 +318,12 @@ public class ComponentCatalogController {
         });
     }
 
-    // Shows what is installed (read off the UI thread), then refreshes the sources one after
-    // another, showing each as soon as it is in. A failing source no longer just leaves its part
-    // of the list empty: the reason is reported to the user. Runs on its own queue, so installs are
-    // never stuck behind it; a newer call (the servers were edited) makes an older, still running
-    // one stop before its next source.
+    // Publish the built-in and installed rows with the main catalog after its first refresh
+    // attempt. Other sources can still update independently. Installs run on a separate queue.
     private void loadCatalog() {
         final int generation = loadGeneration.incrementAndGet();
         loadIo.execute(() -> {
             if (generation != loadGeneration.get()) return;
-            contentsManager.syncContents();
-            rebuildCatalog();
-            syncComposeCatalog();
-
             String firstError = null;
             int failures = 0;
             for (ComponentSource source : componentCatalog.sources()) {
@@ -343,8 +337,10 @@ public class ComponentCatalogController {
                     if (firstError == null) firstError = "Couldn't load " + source.title().toLowerCase();
                     failures++;
                 }
-                rebuildCatalog();
+                if (generation != loadGeneration.get()) return;
+                rebuildCatalog(source == componentCatalog.contents());
                 runOnUi(() -> {
+                    if (generation != loadGeneration.get() || !host.isAlive()) return;
                     syncComposeCatalog();
                     maybeAutoInstall();
                 });
@@ -360,7 +356,11 @@ public class ComponentCatalogController {
 
     // Serialized: the loader and the installer both rebuild, and the one that computes last must
     // also publish last, or an older picture (an install not in it yet) could overwrite a newer one.
-    private synchronized void rebuildCatalog() {
+    private void rebuildCatalog() {
+        rebuildCatalog(false);
+    }
+
+    private synchronized void rebuildCatalog(boolean contentsRefreshFinished) {
         ArrayList<ComponentEntry> rebuilt = new ArrayList<>(componentCatalog.entries());
         // Catalog rows grouped by type, newest version first (by the number in the name: the version
         // code is 1 for almost every row, and 0 for some newer ones, so it only breaks ties);
@@ -373,6 +373,7 @@ public class ComponentCatalogController {
         synchronized (catalog) {
             catalog.clear();
             catalog.addAll(rebuilt);
+            initialContentsRefreshFinished |= contentsRefreshFinished;
         }
     }
 
@@ -405,9 +406,11 @@ public class ComponentCatalogController {
         Context context = host.context();
         // One read of the containers for the whole list.
         Set<String> used = WineRuntimeGuard.runtimesInUse(context);
-        ArrayList<ComponentEntry> snapshot;
+        List<ComponentEntry> snapshot;
+        boolean publishRows;
         synchronized (catalog) {
-            snapshot = new ArrayList<>(catalog);
+            publishRows = initialContentsRefreshFinished;
+            snapshot = publishRows ? new ArrayList<>(catalog) : Collections.emptyList();
         }
         ArrayList<OnboardingComponent> ui = new ArrayList<>(snapshot.size());
         for (ComponentEntry entry : snapshot) {
@@ -430,7 +433,7 @@ public class ComponentCatalogController {
         final boolean bundledInUse = used.contains(WineInfo.MAIN_WINE_VERSION.identifier());
         runOnUi(() -> {
             if (sequence != syncSequence.get() || composeController == null || !host.isAlive()) return;
-            composeController.setComponents(ui);
+            if (publishRows) composeController.setComponents(ui);
             composeController.updateBundledRuntime(bundledInstalled, bundledInUse);
         });
     }

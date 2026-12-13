@@ -1,5 +1,6 @@
 package com.winlator.cmod.contents;
 
+import com.winlator.cmod.core.NativeFileIndex;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.net.Uri;
@@ -201,17 +202,15 @@ public class ContentsManager {
         for (ContentProfile.ContentType type : ContentProfile.ContentType.values()) {
             List<ContentProfile> profiles = map.get(type);
             File typeFile = getContentTypeDir(context, type);
-            File[] fileList = typeFile.listFiles();
+            File[] fileList = NativeFileIndex.profiles(typeFile, PROFILE_NAME);
             if (fileList != null) {
                 for (File file : fileList) {
                     File proFile = new File(file, PROFILE_NAME);
-                    if (proFile.exists() && proFile.isFile()) {
-                        ContentProfile profile = readProfile(proFile);
-                        if (profile != null) {
-                            profiles.add(profile);
-                            Log.d("ContentsManager", "Local profile loaded: " + profile.verName);
-                        } else Log.w("ContentsManager", "Invalid local profile at: " + proFile.getAbsolutePath());
-                    }
+                    ContentProfile profile = readProfile(proFile);
+                    if (profile != null) {
+                        profiles.add(profile);
+                        Log.d("ContentsManager", "Local profile loaded: " + profile.verName);
+                    } else Log.w("ContentsManager", "Invalid local profile at: " + proFile.getAbsolutePath());
                 }
             }
             if (remotes != null) {

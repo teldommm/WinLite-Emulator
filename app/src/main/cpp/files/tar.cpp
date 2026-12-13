@@ -20,8 +20,7 @@ la_ssize_t pull(archive*,void* opaque,const void** out) noexcept {
 void extract(JNIEnv* e,jobject owner,jobject stream,const string& root,int codec,int links,bool mapping) {
     Fd dest(open(root.c_str(),O_DIRECTORY|O_CLOEXEC|O_RDONLY));
     check(bool(dest),"Missing archive destination");
-    auto map=mapping ? e->GetMethodID(e->GetObjectClass(owner),"map","([BJ)[B") : nullptr;
-    check(!mapping || map,"No entry callback");
+    auto map=mapping ? callbackMethod(e,owner,"map","([BJ)[B") : nullptr;
     Source src(e,stream);
     std::unique_ptr<archive,decltype(&archive_read_free)> reader(archive_read_new(),archive_read_free);
     auto a=reader.get();
@@ -158,8 +157,7 @@ void create(JNIEnv* e,jobject owner,jobjectArray files,const fs::path& target,in
     archive_write_set_bytes_per_block(a,Block);
     archive_write_set_bytes_in_last_block(a,1);
     check(archive_write_open_fd(a,output.get())==ARCHIVE_OK,"Cannot open TAR writer");
-    auto method=filter ? e->GetMethodID(e->GetObjectClass(owner),"include","([B)Z") : nullptr;
-    check(!filter || method,"Missing filter");
+    auto method=filter ? callbackMethod(e,owner,"include","([B)Z") : nullptr;
     Writer w{e,owner,method,a};
     check(!fstat(output.get(),&w.destination),"Cannot stat output");
     for (jsize i=0;i<e->GetArrayLength(files);++i) {

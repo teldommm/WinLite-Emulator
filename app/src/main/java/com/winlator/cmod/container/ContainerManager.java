@@ -1,5 +1,6 @@
 package com.winlator.cmod.container;
 
+import com.winlator.cmod.core.NativeFileIndex;
 import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
@@ -254,7 +255,7 @@ public class ContainerManager {
         if (staleIcuDll.exists() && !FileUtils.delete(staleIcuDll))
             throw new JSONException("Could not remove incompatible " + dstName + "/icu.dll");
 
-        File[] srcfiles = srcDir.listFiles(file -> file.isFile());
+        File[] srcfiles = NativeFileIndex.regular(srcDir);
         if (srcfiles == null) throw new JSONException("Missing Wine files");
 
         for (File file : srcfiles) {

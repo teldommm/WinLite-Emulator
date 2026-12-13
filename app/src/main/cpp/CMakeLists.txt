@@ -19,30 +19,22 @@ set_property(DIRECTORY APPEND PROPERTY COMPILE_OPTIONS
 add_subdirectory(adrenotools)
 set_property(DIRECTORY PROPERTY COMPILE_OPTIONS "")
 
+include(owned_descriptor.cmake)
 add_library(winlator SHARED
         winlator/vulkan_info.cpp
         winlator/direct_xinput.cpp
         winlator/xinput_install.cpp
         winlator/gamepad_writer.cpp
-        ludashix11/base/owned_descriptor.cpp
         winlator/gpu_turbo.c
 )
 
 target_compile_features(winlator PRIVATE cxx_std_20)
-target_include_directories(winlator PRIVATE winlator/include ludashix11)
+target_include_directories(winlator PRIVATE winlator/include)
 
 # JNI entry points have a fixed (env, obj) signature, so unused parameters are expected.
 target_compile_options(winlator PRIVATE -Wall -Wextra -Wno-unused-parameter)
 
-target_link_libraries(winlator
-        log
-        android
-        jnigraphics
-        adrenotools
-        vulkan
-        dl
-        m
-)
+target_link_libraries(winlator PRIVATE winlite_descriptor adrenotools dl m)
 
 target_link_options(winlator PRIVATE -Wl,--gc-sections)
 
@@ -167,7 +159,6 @@ target_sources(ludashix11 PRIVATE
 # native target so the emulator core never loads Steam as a DT_NEEDED dependency when the
 # feature is disabled.
 add_subdirectory(winlite-steam-client)
-add_dependencies(winlator winlitesteam_rust_build)
 add_library(steam_optional SHARED steam_optional.c)
 target_link_options(steam_optional PRIVATE "-Wl,--no-as-needed")
 target_link_libraries(steam_optional winlitesteam)

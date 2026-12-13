@@ -1,5 +1,6 @@
 package com.winlator.cmod.steam
 
+import com.winlator.cmod.container.NativeShortcut
 import com.winlator.cmod.core.NativeLibraryIndex
 import com.winlator.cmod.core.FileUtils
 import android.content.Context
@@ -50,8 +51,12 @@ object SteamGames {
             .replace(Regex("[^\\p{L}\\p{N} ._-]"), "_").take(100).ifBlank { "Steam" }
         val preferred = File(container.desktopDir, "$name.desktop")
         val file = if (!preferred.exists() || Shortcut(container, preferred).getExtra("steamAppId") == id.toString()) preferred else File(container.desktopDir, "$name [$id].desktop")
-        if (!file.exists()) file.writeText("[Desktop Entry]\nName=Steam-$id\nExec=wine C:\\\\unconfigured.exe\nType=Application\n\n[Extra Data]\nsteamAppId=$id\n")
-        return Shortcut(container, file)
+        if (file.exists()) return Shortcut(container, file)
+        file.writeText(NativeShortcut.create("Steam-$id", null, "C:\\unconfigured.exe", null, null, -1, false))
+        return Shortcut(container, file).apply {
+            putExtra("steamAppId", id.toString())
+            saveData()
+        }
     }
     fun uninstall(context: Context, id: Int) {
         check(!SteamSession.gameActive && !SteamSession.downloading && SteamSession.installRequestId == 0) { "Close Steam games and pause downloads before uninstalling" }

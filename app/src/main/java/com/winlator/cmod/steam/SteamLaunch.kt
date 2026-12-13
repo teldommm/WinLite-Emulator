@@ -1,5 +1,7 @@
 package com.winlator.cmod.steam
 
+import com.winlator.cmod.core.NativeWindows
+import com.winlator.cmod.container.NativeShortcut
 import com.winlator.cmod.core.NativeLibraryIndex
 
 import android.content.Context
@@ -103,7 +105,7 @@ object SteamLaunch {
             link.parentFile?.mkdirs()
             if (!Files.exists(link.toPath())) Files.createSymbolicLink(link.toPath(), game.toPath())
             check(link.canonicalFile == game) { "Game path differs from the configured installation" }
-            return writeShortcut(container, id, "C:\\WinLiteGames\\$id\\${exe.replace('/', '\\')}", mode)
+            return writeShortcut(container, id, "C:\\WinLiteGames\\$id\\${NativeWindows.dos(exe)}", mode)
         }
         val prefix = File(container.rootDir, ".wine")
         val steam = File(prefix, "drive_c/Program Files (x86)/Steam")
@@ -138,7 +140,7 @@ object SteamLaunch {
         fun vdf(value: String) = value.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", " ").replace("\r", " ")
         File(steam, "steamapps/appmanifest_$id.acf").writeText("\"AppState\"\n{\n\"appid\" \"$id\"\n\"Universe\" \"1\"\n\"name\" \"${vdf(info.optJSONObject("common")?.optString("name") ?: installName)}\"\n\"StateFlags\" \"4\"\n\"installdir\" \"${vdf(installName)}\"\n}\n")
         val spec = File(steam, "winlite-game-$id.txt")
-        spec.writeText("$ROOT\\steamapps\\common\\$installName\\${exe.replace('/', '\\')}\n$id\n")
+        spec.writeText("$ROOT\\steamapps\\common\\$installName\\${NativeWindows.dos(exe)}\n$id\n")
         WineRegistryEditor(File(prefix, "user.reg")).use { registry ->
             registry.setCreateKeyIfNotExist(true)
             registry.setStringValue("Software\\Valve\\Steam", "SteamPath", ROOT)
@@ -151,9 +153,8 @@ object SteamLaunch {
         val file = NativeLibraryIndex.steamShortcut(container.desktopDir, id) ?: File(container.desktopDir, "Steam-$id.desktop")
         val previous = if (file.isFile) Shortcut(container, file) else null
         val args = previous?.let(::gameArguments).orEmpty()
-        val exec = "Exec=wine ${SteamCatalog.desktopExecPath(target)}"
-        if (file.isFile) file.writeText(file.readLines().joinToString("\n") { if (it.startsWith("Exec=")) exec else it } + "\n")
-        else file.writeText("[Desktop Entry]\nName=Steam $id\n$exec\nType=Application\n\n[Extra Data]\n")
+        if (previous != null) check(previous.setExecutablePath(target)) { "Could not update Steam shortcut" }
+        else file.writeText(NativeShortcut.create("Steam $id", null, target, null, null, -1, false))
         Shortcut(container, file).apply {
             putExtra("steamAppId", id.toString()); putExtra("steamLaunchMode", mode); putExtra("execArgs", args.takeIf { it.isNotBlank() }); saveData()
         }

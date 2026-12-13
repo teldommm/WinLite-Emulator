@@ -44,12 +44,7 @@ public final class WineRuntimeGuard {
 
     public static boolean isBundledMainInstalled(Context context) {
         String identifier = WineInfo.MAIN_WINE_VERSION.identifier();
-        if (ProtonPackageManager.isKnownPackage(identifier)) {
-            return ProtonPackageManager.isInstalled(context, identifier);
-        }
-        File runtime = new File(ImageFs.find(context).getRootDir(), "opt/" + identifier);
-        File[] files = runtime.listFiles();
-        return runtime.isDirectory() && files != null && files.length > 0;
+        return NativeFileIndex.populated(new File(ImageFs.find(context).getRootDir(), "opt/" + identifier));
     }
 
     public static boolean removeBundledMain(Context context) {

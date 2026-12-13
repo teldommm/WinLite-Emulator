@@ -1,13 +1,12 @@
 package com.winlator.cmod.steam
 
+import com.winlator.cmod.core.NativeWindows
 import org.json.JSONObject
 import android.content.Context
 import java.io.File
 
 /** Windows game/DLC depot selection and Steam install metadata. */
 object SteamCatalog {
-    fun desktopExecPath(path: String): String = path.replace("\\", "\\\\\\\\")
-
     data class Depot(
         val id: Int,
         val manifest: Long,
@@ -238,7 +237,7 @@ object SteamCatalog {
             val entry = launch.optJSONObject(key) ?: return@mapNotNull null
             val os = entry.optJSONObject("config")?.optString("oslist").orEmpty()
             if (os.isNotEmpty() && "windows" !in os.split(',')) return@mapNotNull null
-            val exe = entry.optString("executable").replace('\\', '/')
+            val exe = NativeWindows.unix(entry.optString("executable"))
             val candidate = File(dir, exe).canonicalFile
             if (exe.isEmpty() || !candidate.toPath().startsWith(dir.canonicalFile.toPath()) || !candidate.isFile || !exe.endsWith(".exe", true)) null else exe
         }.distinct().toList()

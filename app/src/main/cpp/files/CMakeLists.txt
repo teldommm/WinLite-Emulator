@@ -52,13 +52,14 @@ target_compile_definitions(archive_static PRIVATE HAVE_ZLIB_H=1 HAVE_LIBZ=1 HAVE
 target_include_directories(archive_static PRIVATE "${zstd_src}/lib" "${xz_src}/src/liblzma/api")
 target_link_libraries(archive_static libzstd_static liblzma z)
 
+include(../owned_descriptor.cmake)
 add_library(winlite_files SHARED
-    integrity.cpp download.cpp component.cpp steam_files.cpp
-    filesystem.cpp index.cpp tar.cpp zip.cpp registry.cpp pe.cpp link.cpp bitmap.cpp library.cpp steam_cloud.cpp ../ludashix11/base/owned_descriptor.cpp)
-target_include_directories(winlite_files PRIVATE ../ludashix11)
+    integrity.cpp download.cpp component.cpp steam_files.cpp steam_cloud.cpp
+    filesystem.cpp index.cpp library.cpp tar.cpp zip.cpp
+    windows.cpp registry.cpp shortcut.cpp pe.cpp link.cpp bitmap.cpp)
 target_compile_features(winlite_files PRIVATE cxx_std_20)
 target_compile_options(winlite_files PRIVATE -Wall -Wextra -Werror)
-target_link_libraries(winlite_files PRIVATE archive_static)
+target_link_libraries(winlite_files PRIVATE winlite_descriptor archive_static)
 target_link_options(winlite_files PRIVATE -Wl,--exclude-libs,ALL -Wl,--no-undefined)
 if(NOT ANDROID)
     target_include_directories(winlite_files PRIVATE "${JNI_INCLUDE}" "${JNI_INCLUDE}/linux")

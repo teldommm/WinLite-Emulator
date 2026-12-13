@@ -1,5 +1,6 @@
 package com.winlator.cmod.container
 
+import com.winlator.cmod.core.NativeFileIndex
 import android.content.Context
 import com.winlator.cmod.core.DefaultVersion
 import com.winlator.cmod.core.KeyValueSet
@@ -67,7 +68,7 @@ object ShortcutRelocation {
     fun moveAll(from: Container, target: Container, context: Context): Pair<Int, Int> {
         var moved = 0
         var skipped = 0
-        val files = from.getDesktopDir().listFiles() ?: return 0 to 0
+        val files = NativeFileIndex.entries(from.getDesktopDir()) ?: return 0 to 0
         for (file in files) {
             if (!file.name.endsWith(".desktop")) continue
             val dst = File(target.getDesktopDir(), file.name)

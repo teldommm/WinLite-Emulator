@@ -1,5 +1,6 @@
 package com.winlator.cmod.ui.inputcontrols;
 
+import com.winlator.cmod.core.NativeFileIndex;
 import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
@@ -763,11 +764,11 @@ public final class ControlsEditorController {
 
         File iconsDir = getCustomIconsDir();
         if (iconsDir.exists()) {
-            File[] files = iconsDir.listFiles((dir, name) ->
-                name.toLowerCase().endsWith(".png") && !name.startsWith("override_"));
+            File[] files = NativeFileIndex.endingIn(iconsDir, ".png");
             if (files != null) {
                 Arrays.sort(files, (a, b) -> a.getName().compareTo(b.getName()));
                 for (File file : files) {
+                    if (file.getName().startsWith("override_")) continue;
                     Bitmap bmp = loadAndScaleBitmap(file.getAbsolutePath());
                     if (bmp == null) continue;
                     String filePath = file.getAbsolutePath();

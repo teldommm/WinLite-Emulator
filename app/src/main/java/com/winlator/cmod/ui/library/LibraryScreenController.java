@@ -1,5 +1,6 @@
 package com.winlator.cmod.ui.library;
 
+import com.winlator.cmod.core.NativeWindows;
 import com.winlator.cmod.ui.UiStrings;
 import static androidx.core.content.ContextCompat.getSystemService;
 
@@ -35,11 +36,8 @@ import com.winlator.cmod.ui.shortcut.ShortcutSettingsComposeDialog;
 import com.winlator.cmod.core.ExeIconExtractor;
 import com.winlator.cmod.core.FileUtils;
 
-import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileOutputStream;
-import java.io.FileReader;
-import java.io.FileWriter;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -337,7 +335,7 @@ public class LibraryScreenController {
         ArtworkRepository.Job job = new ArtworkRepository.Job();
         job.context = activity;
         job.name = shortcut.name;
-        job.windowsPath = shortcut.path;
+        job.windowsPath = shortcut.getTargetPath();
         job.baseName = FileUtils.getBasename(shortcut.file.getPath());
         job.source = source;
         job.coverFile = cover;
@@ -634,20 +632,13 @@ public class LibraryScreenController {
     public static File resolveExeFile(Shortcut item) {
         if (item.path == null || item.path.isEmpty()) return null;
 
-        String path = item.path.replace("\\", "/").trim();
-
-        int closingQuote = path.startsWith("\"") ? path.indexOf('"', 1) : -1;
-        if (closingQuote > 0) path = path.substring(1, closingQuote);
-
-        if (path.startsWith("/")) {
-            File f = new File(path);
-            if (f.exists()) return f;
-        }
-
-        if (path.length() >= 3 && path.charAt(1) == ':' && path.charAt(2) == '/') {
-            String drive    = path.substring(0, 1).toLowerCase();
-            String relative = path.substring(3);
-
+        String[] parts = NativeWindows.splitDrive(item.getTargetPath().trim());
+        String drive = parts[0];
+        String relative = parts[1];
+        if (drive.isEmpty()) {
+            File file = new File(relative);
+            return file.isAbsolute() && file.exists() ? file : null;
+        } else {
             if (item.container != null) {
                 for (String[] entry : item.container.drivesIterator()) {
                     if (entry == null || entry.length < 2 || entry[0] == null || entry[1] == null) continue;
@@ -786,26 +777,8 @@ public class LibraryScreenController {
             return;
         }
         File exportFile = new File(shortcutsDir, shortcut.file.getName());
-        boolean containerIdFound = false;
-
         try {
-            List<String> lines = new ArrayList<>();
-            try (BufferedReader reader = new BufferedReader(new FileReader(shortcut.file))) {
-                String line;
-                while ((line = reader.readLine()) != null) {
-                    if (line.startsWith("container_id:")) {
-                        lines.add("container_id:" + shortcut.container.id);
-                        containerIdFound = true;
-                    } else {
-                        lines.add(line);
-                    }
-                }
-            }
-            if (!containerIdFound) lines.add("container_id:" + shortcut.container.id);
-            try (FileWriter writer = new FileWriter(exportFile, false)) {
-                for (String line : lines) writer.write(line + "\n");
-                writer.flush();
-            }
+            if (!shortcut.exportTo(exportFile, shortcut.container.id)) throw new IOException("Export failed");
             WinToast.show(activity, UiStrings.get(R.string.ui_exported_to, exportFile.getAbsolutePath()), Toast.LENGTH_LONG);
         } catch (IOException e) {
             WinToast.show(activity, UiStrings.get(R.string.ui_couldnt_export_shortcut), Toast.LENGTH_LONG);

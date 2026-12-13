@@ -1,5 +1,6 @@
 package com.winlator.cmod.components
 
+import com.winlator.cmod.core.NativeFileIndex
 import android.util.Log
 import com.winlator.cmod.core.FileUtils
 import com.winlator.cmod.core.Sha256Util
@@ -297,7 +298,7 @@ object ComponentUndo {
         val folders = (0 until dirs.length()).map { dirs.getString(it) }.sortedByDescending { it.length }
         for (rel in folders) {
             val folder = File(wine, rel)
-            if (folder.isDirectory && !Files.isSymbolicLink(folder.toPath()) && folder.list()?.isEmpty() == true) {
+            if (folder.isDirectory && !Files.isSymbolicLink(folder.toPath()) && NativeFileIndex.names(folder)?.isEmpty() == true) {
                 folder.delete()
             } else if (folder.isDirectory) {
                 // Still holds a later component's files: the folder goes when that one does.
@@ -384,7 +385,7 @@ object ComponentUndo {
     }
 
     private fun all(root: File): List<JSONObject> =
-        File(root, DIR).listFiles { f -> f.isDirectory }.orEmpty().mapNotNull { read(it) }
+        NativeFileIndex.folders(File(root, DIR)).orEmpty().mapNotNull { read(it) }
 
     private fun write(file: File, text: String) {
         if (!FileUtils.writeString(file, text))

@@ -1,5 +1,6 @@
 package com.winlator.cmod.ui.filemanager;
 
+import com.winlator.cmod.container.NativeShortcut;
 import com.winlator.cmod.core.FileTransfer;
 import com.winlator.cmod.core.NativeFileIndex;
 import com.winlator.cmod.ui.UiStrings;
@@ -26,9 +27,7 @@ import com.winlator.cmod.ui.ThemedProgressHost;
 import com.winlator.cmod.xenvironment.ImageFs;
 
 import java.io.File;
-import java.io.FileWriter;
 import java.io.IOException;
-import java.io.PrintWriter;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -344,7 +343,7 @@ public class FileManagerController {
             }
         }
 
-        File[] entries = new File("/storage").listFiles();
+        File[] entries = NativeFileIndex.entries(new File("/storage"));
         if (entries != null) {
             for (File entry : entries) {
                 String name = entry.getName();
@@ -571,12 +570,9 @@ public class FileManagerController {
             File tempShortcut = new File(activity.getCacheDir(), "temp_run.desktop");
             String winePrefix = getContainerWineHome(container) + "/.wine";
 
-            try (PrintWriter writer = new PrintWriter(new FileWriter(tempShortcut))) {
-                writer.println("[Desktop Entry]");
-                writer.println("Name=" + file.getName());
-                writer.println("Exec=env WINEPREFIX=\"" + winePrefix + "\" wine \"" + file.getAbsolutePath() + "\"");
-                writer.println("Type=Application");
-                writer.println("container_id:" + container.id);
+            if (!FileUtils.writeString(tempShortcut, NativeShortcut.create(file.getName(), winePrefix,
+                    file.getAbsolutePath(), null, null, container.id, false))) {
+                throw new java.io.IOException("Could not write shortcut");
             }
 
             Intent intent = new Intent();
@@ -604,13 +600,9 @@ public class FileManagerController {
             if (!shortcutsDir.exists()) shortcutsDir.mkdirs();
             File desktopFile = new File(shortcutsDir, displayName + ".desktop");
 
-            try (PrintWriter writer = new PrintWriter(new FileWriter(desktopFile))) {
-                writer.println("[Desktop Entry]");
-                writer.println("Name=" + displayName);
-                writer.println("Exec=env WINEPREFIX=\"" + winePrefix + "\" wine \"" + unixPath + "\"");
-                writer.println("Type=Application");
-                writer.println("Icon=" + displayName);
-                writer.println("container_id:" + container.id);
+            if (!FileUtils.writeString(desktopFile, NativeShortcut.create(displayName, winePrefix,
+                    unixPath, null, displayName, container.id, false))) {
+                throw new java.io.IOException("Could not write shortcut");
             }
             WinToast.show(activity, UiStrings.get(R.string.ui_game_added_to_library), Toast.LENGTH_SHORT);
 

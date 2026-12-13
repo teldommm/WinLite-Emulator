@@ -169,21 +169,15 @@ public abstract class FileUtils {
     }
 
     public static String getName(String path) {
-        if (path == null) return "";
-        path = StringUtils.removeEndSlash(path);
-        int index = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'));
-        return path.substring(index + 1);
+        return NativeWindows.pathPart(path, NativeWindows.NAME);
     }
 
     public static String getBasename(String path) {
-        return getName(path).replaceFirst("\\.[^\\.]+$", "");
+        return NativeWindows.pathPart(path, NativeWindows.STEM);
     }
 
     public static String getDirname(String path) {
-        if (path == null) return "";
-        path = StringUtils.removeEndSlash(path);
-        int index = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'));
-        return path.substring(0, index);
+        return NativeWindows.pathPart(path, NativeWindows.DIRECTORY);
     }
 
     public static void chmod(File file, int mode) {

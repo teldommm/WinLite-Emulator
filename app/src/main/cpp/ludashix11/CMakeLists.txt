@@ -1,7 +1,9 @@
-file(GLOB CORE_SOURCES CONFIGURE_DEPENDS core/*.cpp core/io/*.cpp core/cursor/*.cpp base/*.cpp)
+file(GLOB CORE_SOURCES CONFIGURE_DEPENDS core/*.cpp core/io/*.cpp core/cursor/*.cpp)
+include(../owned_descriptor.cmake)
 add_library(ludashix11 SHARED
     ${CORE_SOURCES}
     ${LUDASHI_VULKAN_SOURCES}
+    base/diagnostics.cpp
     src/native_compat.cpp
     src/native_drawable.cpp
     src/native_extensions.cpp
@@ -24,4 +26,4 @@ target_compile_options(ludashix11 PRIVATE
     "$<$<COMPILE_LANGUAGE:CXX>:-include;${CMAKE_CURRENT_SOURCE_DIR}/include/common.h>"
     -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -fvisibility=hidden
 )
-target_link_libraries(ludashix11 PRIVATE android log vulkan adrenotools dl atomic lsfg_dxbc)
+target_link_libraries(ludashix11 PRIVATE winlite_descriptor android log vulkan adrenotools dl atomic lsfg_dxbc)

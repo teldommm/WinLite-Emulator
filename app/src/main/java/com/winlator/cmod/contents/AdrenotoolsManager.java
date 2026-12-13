@@ -1,5 +1,6 @@
 package com.winlator.cmod.contents;
 
+import com.winlator.cmod.core.NativeFileIndex;
 import android.content.res.AssetManager;
 import android.net.Uri;
 
@@ -192,7 +193,7 @@ public class AdrenotoolsManager {
     public ArrayList<String> enumarateInstalledDrivers() {
         ArrayList<String> driversList = new ArrayList<>();
         
-        File[] files = adrenotoolsContentDir.listFiles();
+        File[] files = NativeFileIndex.entries(adrenotoolsContentDir);
         if (files == null) return driversList;
         for (File f : files) {
             if (isDriverId(f.getName()) && !isFromResources(f.getName()) && !libraryIn(f).isEmpty())
@@ -253,7 +254,7 @@ public class AdrenotoolsManager {
             unpackDriver(driverUri, staging);
             File base = staging;
             if (!new File(base, "meta.json").isFile()) {
-                File[] children = staging.listFiles();
+                File[] children = NativeFileIndex.entries(staging);
                 if (children != null && children.length == 1 && children[0].isDirectory()) base = children[0];
             }
             JSONObject metadata = readMetadata(base);

@@ -3,6 +3,22 @@
 #include <jni.h>
 
 namespace winlite::files {
+struct LocalFrame {
+    JNIEnv* env;
+    explicit LocalFrame(JNIEnv* e) : env(e) { check(!e->PushLocalFrame(8), "No JNI frame"); }
+    LocalFrame(const LocalFrame&) = delete;
+    LocalFrame& operator=(const LocalFrame&) = delete;
+    ~LocalFrame() { env->PopLocalFrame(nullptr); }
+};
+inline jmethodID callbackMethod(JNIEnv* e, jobject owner, const char* name, const char* signature) {
+    check(owner, "Missing callback owner");
+    auto type = e->GetObjectClass(owner);
+    check(type, "Missing callback class");
+    auto method = e->GetMethodID(type, name, signature);
+    e->DeleteLocalRef(type);
+    check(method, "Missing callback method");
+    return method;
+}
 inline void fail(JNIEnv* env, const char* message) {
     if (env->ExceptionCheck()) return;
     auto type = env->FindClass("java/io/IOException");
@@ -35,10 +51,7 @@ struct Source {
     jbyteArray block;
     std::vector<char> data;
     Source(JNIEnv* e,jobject input):env(e),stream(input),data(Block) {
-        auto type=e->GetObjectClass(input);
-        check(type,"No input stream");
-        read=e->GetMethodID(type,"read","([BII)I");
-        check(read,"No stream reader");
+        read=callbackMethod(e,input,"read","([BII)I");
         block=e->NewByteArray(Block);
         check(block,"Cannot allocate stream buffer");
     }

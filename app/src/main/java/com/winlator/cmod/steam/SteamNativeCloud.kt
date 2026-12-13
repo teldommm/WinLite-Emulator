@@ -1,5 +1,6 @@
 package com.winlator.cmod.steam
 
+import com.winlator.cmod.core.NativeWindows
 import android.content.Context
 import com.winlator.cmod.container.Container
 import com.winlator.cmod.core.ContainerSessionGate
@@ -25,7 +26,7 @@ object SteamNativeCloud {
     enum class Choice { Cloud, Local }
     enum class Direction { Download, Upload }
     internal fun resolve(raw: String, roots: Map<String, File>, user: Long): File {
-        var path = raw.replace('\\', '/').replace("{64BitSteamID}", user.toString()).replace("{Steam3AccountID}", (user and 0xffffffffL).toString())
+        var path = NativeWindows.unix(raw).replace("{64BitSteamID}", user.toString()).replace("{Steam3AccountID}", (user and 0xffffffffL).toString())
         require(path.isNotBlank() && !path.startsWith('/') && !Regex("^[A-Za-z]:").containsMatchIn(path) && path.split('/').none { it == ".." }) { "Unsafe Steam Cloud path" }
         if (path.startsWith("ROOT_MOD", true)) path = "%Root%/" + path.substring(8).trimStart('/')
         var root = roots.getValue("steamuserdata")
@@ -53,8 +54,8 @@ object SteamNativeCloud {
     private fun remoteName(list: JSONObject, item: JSONObject): String {
         val prefixes = list.optJSONArray("pathPrefixes") ?: JSONArray()
         val index = item.optInt("pathPrefixIndex", -1)
-        val prefix = if (index in 0 until prefixes.length()) prefixes.getString(index).replace('\\', '/').trimEnd('/') else ""
-        val name = item.getString("fileName").replace('\\', '/')
+        val prefix = if (index in 0 until prefixes.length()) NativeWindows.unix(prefixes.getString(index)).trimEnd('/') else ""
+        val name = NativeWindows.unix(item.getString("fileName"))
         return if (name.startsWith('%') || prefix.isBlank()) name else "$prefix/$name"
     }
     private fun listing(session: WinLiteSteamSession, id: Int): JSONObject = JSONObject(session.getCloudFileList(id) ?: error("Steam Cloud request timed out")).also { require(it.has("files") && it.has("currentChangeNumber")) { "Invalid Steam Cloud response" } }

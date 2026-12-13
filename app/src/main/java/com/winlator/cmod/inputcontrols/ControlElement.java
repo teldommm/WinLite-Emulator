@@ -134,14 +134,13 @@ public class ControlElement {
     private float zoneScale = DEFAULT_ZONE_SCALE;
     // Runtime centre while a dynamic stick is held away from home.
     private boolean anchorActive = false;
-    private float anchorX, anchorY;
+    private final float[] anchor = new float[2];
 
     // At 0%, the base stays at the touch-down position. Above 0%, the finger can move
     // past the rim before the base follows with time-based exponential smoothing.
     // Below 50%, a speed limit in stick radii per second slows down the base.
     public static final float DEFAULT_FOLLOW_SPEED = 0.5f;
     private float followSpeed = DEFAULT_FOLLOW_SPEED;
-    private float anchorTargetX, anchorTargetY;
     private long lastAnchorNanos;
     private float lastFingerX, lastFingerY;
     private boolean anchorTickScheduled = false;
@@ -293,105 +292,38 @@ public class ControlElement {
     public boolean pressDynamicStick(int pointerId, float x, float y) {
         if (!isDynamicStick() || currentPointerId != -1 || inputControlsView.isEditMode()) return false;
         currentPointerId = pointerId;
-        moveAnchorTo(x, y);
+        stepAnchor(x, y, getBoundingBox().width() * 0.5f, true);
         return handleTouchMove(pointerId, x, y);
     }
 
-    // Places the stick immediately (spawn under the finger), clamped into the zone.
-    private void moveAnchorTo(float cx, float cy) {
-        anchorX = clampAnchorX(cx);
-        anchorY = clampAnchorY(cy);
-        anchorTargetX = anchorX;
-        anchorTargetY = anchorY;
-        lastAnchorNanos = System.nanoTime();
-        anchorActive = true;
-    }
-
-    // Keeps the whole stick inside the zone (the home centre is always allowed, even when the
-    // zone is cut by the screen edge).
-    private float clampAnchorX(float cx) {
-        Rect box = getBoundingBox();
-        float radius = box.width() * 0.5f;
-        RectF zone = getDynamicZone();
-        float home = box.centerX();
-        return Math.max(Math.min(zone.left + radius, home), Math.min(Math.max(zone.right - radius, home), cx));
-    }
-
-    private float clampAnchorY(float cy) {
-        Rect box = getBoundingBox();
-        float radius = box.width() * 0.5f;
-        RectF zone = getDynamicZone();
-        float home = box.centerY();
-        return Math.max(Math.min(zone.top + radius, home), Math.min(Math.max(zone.bottom - radius, home), cy));
-    }
-
-    // One follow step for the finger at (fx, fy): retarget if it is beyond the slack distance,
-    // then ease the stick towards the target by the time elapsed since the previous step.
-    private void updateDynamicAnchor(float fx, float fy, float radius) {
-        lastFingerX = fx;
-        lastFingerY = fy;
-        if (followSpeed == 0f) {
-            if (!anchorActive) moveAnchorTo(fx, fy);
-            return;
-        }
-
+    private void stepAnchor(float x, float y, float radius, boolean spawn) {
+        lastFingerX = x;
+        lastFingerY = y;
         long now = System.nanoTime();
+        Rect box = getBoundingBox();
         if (!anchorActive) {
-            Rect box = getBoundingBox();
-            anchorX = anchorTargetX = box.centerX();
-            anchorY = anchorTargetY = box.centerY();
+            anchor[0] = box.centerX();
+            anchor[1] = box.centerY();
             lastAnchorNanos = now;
+            spawn |= followSpeed == 0;
             anchorActive = true;
         }
-
-        float slack = radius * (1.6f - 0.45f * followSpeed);
-        float dx = fx - anchorX;
-        float dy = fy - anchorY;
-        float distance = (float) Math.hypot(dx, dy);
-        if (distance > slack) {
-            float pull = (distance - slack) / distance;
-            anchorTargetX = clampAnchorX(anchorX + dx * pull);
-            anchorTargetY = clampAnchorY(anchorY + dy * pull);
-        } else {
-            // Finger came back inside: stop where the stick is.
-            anchorTargetX = anchorX;
-            anchorTargetY = anchorY;
-        }
-
-        float dtMs = Math.min(50f, (now - lastAnchorNanos) / 1_000_000f);
+        boolean moving = NativeInput.anchor(anchor, x, y, box.centerX(), box.centerY(), radius,
+                zoneScale, inputControlsView.getMaxWidth(), inputControlsView.getMaxHeight(),
+                followSpeed, (now - lastAnchorNanos) / 1_000_000f, spawn);
         lastAnchorNanos = now;
-        float tauMs = 160f - 120f * followSpeed;
-        float alpha = 1f - (float) Math.exp(-dtMs / tauMs);
-        float remainingX = anchorTargetX - anchorX;
-        float remainingY = anchorTargetY - anchorY;
-        if (followSpeed < DEFAULT_FOLLOW_SPEED) {
-            float radiiPerSecond = 0.5f * Math.min(followSpeed / 0.10f, 1f)
-                    + Mathf.clamp((followSpeed - 0.10f) / 0.15f, 0f, 1f);
-            float maxStep = radius * radiiPerSecond * dtMs / 1000f;
-            float step = (float) Math.hypot(remainingX, remainingY) * alpha;
-            if (step > maxStep) {
-                // Fade the limit out between 25% and the default speed of 50%.
-                float blend = Math.max(0f, (followSpeed - 0.25f) / 0.25f);
-                alpha *= (maxStep + (step - maxStep) * blend) / step;
-            }
-        }
-        anchorX += remainingX * alpha;
-        anchorY += remainingY * alpha;
-
-        if (Math.hypot(anchorTargetX - anchorX, anchorTargetY - anchorY) > 0.5f) {
-            if (!anchorTickScheduled) {
-                anchorTickScheduled = true;
-                inputControlsView.postOnAnimation(anchorTick);
-            }
+        if (moving && !anchorTickScheduled) {
+            anchorTickScheduled = true;
+            inputControlsView.postOnAnimation(anchorTick);
         }
     }
 
     private float stickCenterX(Rect box) {
-        return anchorActive ? anchorX : box.centerX();
+        return anchorActive ? anchor[0] : box.centerX();
     }
 
     private float stickCenterY(Rect box) {
-        return anchorActive ? anchorY : box.centerY();
+        return anchorActive ? anchor[1] : box.centerY();
     }
 
     public boolean isSwipeable() {
@@ -1391,7 +1323,7 @@ public class ControlElement {
                 currentPosition.set(x, y);
             }
             else if (type == Type.STICK) {
-                if (isDynamicStick() && !inputControlsView.isEditMode()) updateDynamicAnchor(x, y, radius);
+                if (isDynamicStick() && !inputControlsView.isEditMode()) stepAnchor(x, y, radius, false);
                 deltaX = x - stickCenterX(boundingBox);
                 deltaY = y - stickCenterY(boundingBox);
             } else {

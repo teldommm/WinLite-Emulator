@@ -1531,7 +1531,8 @@ public class InputControlsView extends View {
                 int newIndex = event.getActionIndex();
                 int firstIndex = event.findPointerIndex(activeEditPointerId);
                 if (firstIndex < 0) break;
-                float distance = (float) Math.hypot(event.getX(newIndex) - event.getX(firstIndex), event.getY(newIndex) - event.getY(firstIndex));
+                float distance = NativeInput.pinch(event.getX(newIndex) - event.getX(firstIndex),
+                        event.getY(newIndex) - event.getY(firstIndex), 0, 0, 0, 0);
                 if (distance < touchSlop) break;
                 recordElementSnapshot(selectedElement);
                 pinching = true;
@@ -1623,11 +1624,8 @@ public class InputControlsView extends View {
         int a = event.findPointerIndex(activeEditPointerId);
         int b = event.findPointerIndex(pinchPointerId);
         if (element == null || a < 0 || b < 0 || pinchStartDistance <= 0) return;
-        float distance = (float) Math.hypot(event.getX(b) - event.getX(a), event.getY(b) - event.getY(a));
-        float scale = pinchStartScale * distance / pinchStartDistance;
-        // 5% steps, same granularity the settings slider effectively lands on.
-        scale = Math.round(scale * 20f) / 20f;
-        scale = Math.max(MIN_ELEMENT_SCALE, Math.min(MAX_ELEMENT_SCALE, scale));
+        float scale = NativeInput.pinch(event.getX(b) - event.getX(a), event.getY(b) - event.getY(a),
+                pinchStartDistance, pinchStartScale, MIN_ELEMENT_SCALE, MAX_ELEMENT_SCALE);
         if (scale != element.getScale()) {
             element.setScale(scale);
             keepInside(element);

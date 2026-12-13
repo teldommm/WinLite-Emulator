@@ -39,13 +39,8 @@ public final class WineRegistryEditor implements Closeable {
     public Integer getDwordValue(String key, String name, Integer fallback) {
         String line = registry.get(key, name);
         if (line == null) return fallback;
-        int split = line.lastIndexOf('=');
-        if (split < 0 || !line.regionMatches(true, split + 1, "dword:", 0, 6)) return fallback;
-        try {
-            return Integer.parseUnsignedInt(line.substring(split + 7).trim(), 16);
-        } catch (NumberFormatException ignored) {
-            return fallback;
-        }
+        long value = WineRegistryFile.dwordOf(line);
+        return value < 0 ? fallback : Integer.valueOf((int) value);
     }
 
     public void setDwordValue(String key, String name, int value) {
@@ -57,12 +52,7 @@ public final class WineRegistryEditor implements Closeable {
     }
 
     public void setHexValue(String key, String name, byte[] bytes) {
-        char[] hex = new char[bytes.length * 2];
-        for (int i=0; i<bytes.length; i++) {
-            hex[2*i] = Character.forDigit((bytes[i] & 255) >>> 4, 16);
-            hex[2*i+1] = Character.forDigit(bytes[i] & 15, 16);
-        }
-        setHexValue(key, name, new String(hex));
+        registry.set(key, name, "binary", bytes, create);
     }
 
     public void removeValue(String key, String name) { registry.put(key, name, null); }

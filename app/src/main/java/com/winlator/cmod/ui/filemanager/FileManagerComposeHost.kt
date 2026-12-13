@@ -1,5 +1,6 @@
 package com.winlator.cmod.ui.filemanager
 
+import com.winlator.cmod.core.NativeFileIndex
 import com.winlator.cmod.ui.theme.WinZMotion
 import com.winlator.cmod.ui.theme.WinZProgressBar
 import com.winlator.cmod.ui.uiStr
@@ -403,7 +404,7 @@ private fun FileRow(entry: FileEntryUiModel, callbacks: FileManagerCallbacks) {
 
 // Mirrors FileManagerController's (formerly FileManagerFragment's) folderDetails()/fileDetails()/modifiedLabel() text
 // formatting. Kept here rather than pushed from Java so it stays lazy: a folder's child count
-// (File.list()) is only read for rows Compose actually composes, matching the RecyclerView's
+// (directory entry count) is only read for rows Compose actually composes, matching the RecyclerView's
 // original per-visible-item binding cost instead of paying it for the whole directory upfront.
 @Composable
 private fun entryDetails(entry: FileEntryUiModel): String {
@@ -412,7 +413,7 @@ private fun entryDetails(entry: FileEntryUiModel): String {
             SimpleDateFormat("MMM d, yyyy  h:mm a", Locale.getDefault()).format(Date(entry.lastModified))
     }
     return if (entry.isDirectory) {
-        val count = remember(entry.path) { File(entry.path).list()?.size ?: 0 }
+        val count = remember(entry.path) { NativeFileIndex.names(File(entry.path))?.size ?: 0 }
         "Folder  •  $count" + (if (count == 1) " item" else " items") +
                 (if (dateText.isEmpty()) "" else "  •  $dateText")
     } else {

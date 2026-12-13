@@ -1,5 +1,6 @@
 package com.winlator.cmod.steamgrid;
 
+import com.winlator.cmod.core.NativeWindows;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.graphics.Bitmap;
@@ -809,7 +810,7 @@ public final class ArtworkRepository {
         addQuery(out, splitCamel(cleanedName));
 
         if (windowsPath != null && !windowsPath.isEmpty()) {
-            String normalized = windowsPath.replace('"', ' ').trim().replace('\\', '/');
+            String normalized = NativeWindows.unix(windowsPath.replace('"', ' ').trim());
             String[] parts = normalized.split("/+");
             int taken = 0;
             for (int i = parts.length - 2; i >= 0 && taken < 4; i--) {

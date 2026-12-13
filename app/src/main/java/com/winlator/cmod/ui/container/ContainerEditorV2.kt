@@ -2,6 +2,7 @@
 
 package com.winlator.cmod.ui.container
 
+import com.winlator.cmod.core.NativeFileIndex
 import com.winlator.cmod.ui.uiStr
 import com.winlator.cmod.ui.displayModeLabels
 import com.winlator.cmod.ui.theme.RevealSection
@@ -1132,7 +1133,7 @@ private fun ContainerCategoryV2(
 
 private fun loadContainerSoundFontsV2(context: Context): List<String> {
     val result = linkedSetOf(uiStr(R.string.disabled), MidiManager.DEFAULT_SF2_FILE)
-    MidiManager.getSoundFontDir(context).listFiles()?.filter(File::isFile)?.sortedBy { it.name.lowercase() }?.forEach { result.add(it.name) }
+    NativeFileIndex.regular(MidiManager.getSoundFontDir(context))?.sortedBy { it.name.lowercase() }?.forEach { result.add(it.name) }
     return result.toList()
 }
 

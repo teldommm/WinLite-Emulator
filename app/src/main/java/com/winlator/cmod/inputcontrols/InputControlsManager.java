@@ -1,5 +1,6 @@
 package com.winlator.cmod.inputcontrols;
 
+import com.winlator.cmod.core.NativeFileIndex;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.content.res.AssetManager;
@@ -66,7 +67,7 @@ public class InputControlsManager {
         if (oldVersion == newVersion) return;
         preferences.edit().putInt("inputcontrols_app_version", newVersion).apply();
 
-        File[] files = profilesDir.listFiles();
+        File[] files = NativeFileIndex.entries(profilesDir);
         if (files == null) return;
 
         try {
@@ -98,7 +99,7 @@ public class InputControlsManager {
         copyAssetProfilesIfNeeded();
 
         ArrayList<ControlsProfile> profiles = new ArrayList<>();
-        File[] files = profilesDir.listFiles();
+        File[] files = NativeFileIndex.entries(profilesDir);
         if (files != null) {
             for (File file : files) {
                 ControlsProfile profile = loadProfile(context, file);

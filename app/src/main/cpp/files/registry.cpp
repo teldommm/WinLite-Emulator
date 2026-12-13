@@ -1,9 +1,10 @@
 #include "../native_handles.h"
-#include "io.h"
+#include "windows_text.h"
 #include <algorithm>
 #include <chrono>
 #include <charconv>
 #include <cstdio>
+#include <strings.h>
 #include <list>
 #include <map>
 #include <memory>
@@ -14,22 +15,8 @@
 
 namespace winlite::files {
 namespace {
-using Text=std::u16string;
-using View=std::u16string_view;
 using Lines=std::list<string>;
 std::mutex commitLock;
-Text text(JNIEnv* e,jstring s) {
-    if (!s) return {};
-    Text result(e->GetStringLength(s),0);
-    if (!result.empty()) e->GetStringRegion(s,0,result.size(),reinterpret_cast<jchar*>(result.data()));
-    check(!e->ExceptionCheck(),"Cannot read registry argument");
-    return result;
-}
-jstring java(JNIEnv* e,View s) {
-    auto out=e->NewString(reinterpret_cast<const jchar*>(s.data()),s.size());
-    check(out,"Cannot allocate registry string");
-    return out;
-}
 // Raw undo records use a reversible one-byte mapping, including unknown data.
 Text rawText(string_view bytes) {
     Text out;
@@ -72,19 +59,51 @@ Text decode(string_view s) {
     }
     return out;
 }
-string keyHeader(View key) {
-    string result="[";
-    for (char16_t c:key) {
-        if (c<32 || c>126) {
+string escape(View value, bool key = false) {
+    string result;
+    for (char16_t c:value) {
+        if (!key && c=='\n') result+="\\n";
+        else if (!key && c=='\r') result+="\\r";
+        else if (!key && c=='\t') result+="\\t";
+        else if (!key && !c) result+="\\0";
+        else if (c<32 || c>126) {
             char escaped[8];
             snprintf(escaped,sizeof escaped,"\\x%04x",unsigned(c));
             result+=escaped;
         } else {
-            if (c=='\\'||c=='['||c==']'||c=='"') result+='\\';
+            if (c=='\\'||c=='"'||(key && (c=='['||c==']'))) result+='\\';
             result+=char(c);
         }
     }
-    return result+"] ";
+    return result;
+}
+string keyHeader(View key) { return "["+escape(key,true)+"] "; }
+
+string valueHead(View name) {
+    return name.empty() ? "@=" : "\""+escape(name)+"\"=";
+}
+string hexLine(string_view data) {
+    constexpr char digits[]="0123456789abcdef";
+    string line="hex:";
+    size_t i=0;
+    for (unsigned char ch:data) {
+        if (i) line+=i%24==0 ? ",\\\n  " : ",";
+        line+=digits[ch>>4];
+        line+=digits[ch&15];
+        ++i;
+    }
+    return line;
+}
+string parseHex(View input) {
+    string out;
+    int first=-1;
+    for (auto c:input) {
+        int n=c<128 ? digit(char(c)) : -1;
+        if (n<0) continue;
+        if (first<0) first=n;
+        else {out+=char(first*16+n);first=-1;}
+    }
+    return out;
 }
 size_t endQuote(string_view s,char delimiter) {
     for (size_t i=1;i<s.size();++i) {
@@ -130,7 +149,7 @@ class Registry {
             for (auto& c:s) if (c>='A' && c<='Z') c+='a'-'A';
             return s;
         }
-        check(e->PushLocalFrame(6)==0,"No registry local frame");
+        LocalFrame frame(e);
         auto locale=e->FindClass("java/util/Locale");
         check(locale,"Locale unavailable");
         auto field=e->GetStaticFieldID(locale,"ROOT","Ljava/util/Locale;");
@@ -143,9 +162,7 @@ class Registry {
         check(method,"Missing case operation");
         auto result=static_cast<jstring>(e->CallObjectMethod(java(e,s),method,instance));
         check(!e->ExceptionCheck() && result,"Case conversion failed");
-        auto value=text(e,result);
-        e->PopLocalFrame(nullptr);
-        return value;
+        return text(e,result);
     }
     void readLink(JNIEnv* e,Section& s) {
         constexpr string_view marker="\"SymbolicLinkValue\"=hex(6):";
@@ -267,13 +284,10 @@ public:
         }
         check(!fstat(source.Get(),&identity) && S_ISREG(identity.st_mode),"Invalid registry file");
         exists=true;
+        check(identity.st_size>=0,"Invalid registry length");
         string data(identity.st_size,0);
-        for (size_t pos=0;pos<data.size();) {
-            auto n=read(source.Get(),data.data()+pos,data.size()-pos);
-            if (n<0 && errno==EINTR) continue;
-            check(n>0,"Incomplete registry file");
-            pos+=n;
-        }
+        exact(source.Get(),data.data(),data.size());
+        verify(source.Get(),identity);
         parse(e,data,profile);
     }
     // Import and export use the same raw section storage and atomic commit as edits.
@@ -435,7 +449,7 @@ public:
         return true;
     }
     bool keyOp(JNIEnv* e,Text key,int op) {
-        if (!op) {section(e,key,true);return true;}
+        check(op>=1 && op<=3,"Invalid key removal operation");
         auto id=lower(e,op==1 ? resolve(e,key) : strip(key));
         check(!id.empty(),"Cannot remove root");
         auto prefix=id+u"\\";
@@ -465,34 +479,6 @@ public:
             while (child!=index.end() && child->first.starts_with(prefix)) child=erase(child);
         }
         return removed;
-    }
-    jobjectArray rows(JNIEnv* e,bool values) const {
-        size_t count=0;
-        for (auto& s:sections) count+=values ? s.values.size()*3 : 1;
-        check(count<=INT32_MAX,"Registry snapshot too large");
-        auto type=e->FindClass("java/lang/String");
-        check(type,"String class unavailable");
-        auto result=e->NewObjectArray(count,type,nullptr);
-        check(result,"Cannot allocate registry snapshot");
-        size_t pos=0;
-        auto add=[&](View v) {
-            auto item=java(e,v);
-            e->SetObjectArrayElement(result,pos++,item);
-            e->DeleteLocalRef(item);
-            check(!e->ExceptionCheck(),"Cannot export registry row");
-        };
-        for (auto& s:sections) {
-            if (!values) {add(s.key);continue;}
-            for (auto& line:s.body) {
-                auto name=nameOf(line);
-                if (!name) continue;
-                auto id=lower(e,*name);
-                auto i=s.values.find(id);
-                if (i==s.values.end() || &*i->second!=&line) continue;
-                add(s.key);add(id);add(rawText(content(line)));
-            }
-        }
-        return result;
     }
     void validate() const {
         struct stat st{};
@@ -553,9 +539,6 @@ extern "C" JNIEXPORT jboolean JNICALL REG(nativePut)(JNIEnv* e,jclass,jlong h,js
 extern "C" JNIEXPORT jboolean JNICALL REG(nativeKey)(JNIEnv* e,jclass,jlong h,jstring k,jint op) {
     try {return registry(h)->keyOp(e,text(e,k),op);} ON_ERROR(false)
 }
-extern "C" JNIEXPORT jobjectArray JNICALL REG(nativeRows)(JNIEnv* e,jclass,jlong h,jboolean values) {
-    try {return registry(h)->rows(e,values);} ON_ERROR(nullptr)
-}
 extern "C" JNIEXPORT void JNICALL REG(nativeSave)(JNIEnv* e,jclass,jlong h,jboolean claimed) {
     try {registry(h)->save(claimed);} ON_ERROR()
 }
@@ -573,4 +556,72 @@ extern "C" JNIEXPORT jint JNICALL Java_com_winlator_cmod_container_SaveRegistry_
         check(started>=0,"Invalid session time");
         return Registry::syncProfile(e,path(e,from),path(e,to),exporting,started);
     } ON_ERROR(0)
+}
+
+extern "C" JNIEXPORT jstring JNICALL REG(formatValue)(JNIEnv* e,jclass,jstring name,jstring kind,
+        jstring data,jbyteArray binaryData,jlong number) {
+    try {
+        auto line=valueHead(text(e,name));
+        auto type=text(e,kind);
+        if (type==u"dword") {
+            char digits[9];
+            snprintf(digits,sizeof digits,"%08x",unsigned(uint32_t(number)));
+            line+="dword:";
+            line+=digits;
+        } else if (type==u"binary") {
+            line+=hexLine(binaryData ? bytes(e,binaryData) : parseHex(text(e,data)));
+        } else {
+            auto value=text(e,data);
+            if (type==u"expand_sz") line+="str(2):";
+            else if (type==u"multi_sz") {line+="str(7):";value+=u'\0';}
+            else if (type!=u"sz") return nullptr;
+            line+="\""+escape(value)+"\"";
+        }
+        return java(e,rawText(line));
+    } ON_ERROR(nullptr)
+}
+extern "C" JNIEXPORT jstring JNICALL REG(multiValue)(JNIEnv* e,jclass,jstring name,jobjectArray values) {
+    try {
+        auto line=valueHead(text(e,name))+"str(7):\"";
+        auto n=e->GetArrayLength(values);
+        for (jsize i=0;i<n;++i) {
+            auto item=static_cast<jstring>(e->GetObjectArrayElement(values,i));
+            check(!e->ExceptionCheck(),"Cannot read string list");
+            line+=escape(text(e,item))+"\\0";
+            e->DeleteLocalRef(item);
+        }
+        return java(e,rawText(line+"\""));
+    } ON_ERROR(nullptr)
+}
+extern "C" JNIEXPORT jstring JNICALL REG(stringOf)(JNIEnv* e,jclass,jstring line) {
+    try {
+        auto raw=rawBytes(text(e,line),"\n");
+        string_view s=raw;
+        if (s.starts_with("@=")) s.remove_prefix(2);
+        else {
+            if (!s.starts_with('"')) return nullptr;
+            auto end=endQuote(s,'"');
+            if (end==s.npos || end+1>=s.size() || s[end+1]!='=') return nullptr;
+            s.remove_prefix(end+2);
+        }
+        if (s.starts_with("str(2):")) s.remove_prefix(7);
+        if (!s.starts_with('"')) return nullptr;
+        auto end=endQuote(s,'"');
+        if (end==s.npos || s.find_first_not_of(" \t\r\n\f\v",end+1)!=s.npos) return nullptr;
+        return java(e,decode(s.substr(1,end-1)));
+    } ON_ERROR(nullptr)
+}
+extern "C" JNIEXPORT jlong JNICALL REG(dwordOf)(JNIEnv* e,jclass,jstring line) {
+    try {
+        auto raw=rawBytes(text(e,line),"\n");
+        auto pos=raw.rfind('=');
+        if (pos==string::npos || strncasecmp(raw.c_str()+pos+1,"dword:",6)) return -1;
+        string_view digits=string_view(raw).substr(pos+7);
+        while (!digits.empty() && digits.front()<=' ') digits.remove_prefix(1);
+        while (!digits.empty() && digits.back()<=' ') digits.remove_suffix(1);
+        if (digits.starts_with('+')) digits.remove_prefix(1);
+        uint32_t value{};
+        auto result=std::from_chars(digits.data(),digits.data()+digits.size(),value,16);
+        return result.ec==std::errc{} && result.ptr==digits.data()+digits.size() ? jlong(value) : -1;
+    } ON_ERROR(-1)
 }

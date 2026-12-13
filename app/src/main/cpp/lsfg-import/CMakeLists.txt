@@ -25,9 +25,9 @@ target_include_directories(lsfg_dxbc PRIVATE
 if(NOT ANDROID)
     find_path(lsfg_vulkan_include vulkan/vulkan.h HINTS "$ENV{VULKAN_HEADERS}" REQUIRED)
     target_include_directories(lsfg_dxbc PRIVATE ${lsfg_vulkan_include})
-    add_library(lsfg_import_test STATIC ${lsfg_dir}/lsfg_dll.cpp
-        ../ludashix11/base/owned_descriptor.cpp)
+    include(../owned_descriptor.cmake)
+    add_library(lsfg_import_test STATIC ${lsfg_dir}/lsfg_dll.cpp)
     target_compile_features(lsfg_import_test PUBLIC cxx_std_20)
     target_include_directories(lsfg_import_test PUBLIC .. ../ludashix11 ${lsfg_dir})
-    target_link_libraries(lsfg_import_test PUBLIC lsfg_dxbc)
+    target_link_libraries(lsfg_import_test PUBLIC lsfg_dxbc winlite_descriptor)
 endif()

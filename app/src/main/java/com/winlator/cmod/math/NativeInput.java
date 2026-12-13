@@ -25,4 +25,19 @@ public final class NativeInput {
                                        float fullSpeed, boolean decay);
     static native long motion(float[] state, float dx, float dy, float rawX, float rawY,
                               float dt, float density);
+    public static native boolean anchor(float[] centre, float x, float y, float homeX, float homeY,
+            float radius, float zone, int width, int height, float speed, float dtMs, boolean spawn);
+    // A zero initial distance requests the current span.
+    public static native float pinch(float dx, float dy, float distance, float scale, float min, float max);
+    public static native boolean tap(float dx, float dy, float density, float slop, long elapsed, long timeout);
+    public static native int tapAction(int count, boolean firstTap, boolean allTap, boolean enabled);
+    public static final int PAD = 0, WHEEL = 1, DRAG = 2;
+    public static final int PRESS = 1, SCROLL_UP = 2, SCROLL_DOWN = 3, RIGHT_TAP = 4,
+            RELEASE = 5, MOVE_BASE = 32;
+    public static native int screenGesture(long[] state, int action, int id, long time,
+            float[] positions, int present, float density);
+    public static native int scroll(float[] state, int source, float delta, float dx, float dy,
+            float extent, float density);
+    public static native float rangeScroll(float offset, float delta, float span, float slop);
+    public static native int rangeIndex(float position, float size, int count);
 }

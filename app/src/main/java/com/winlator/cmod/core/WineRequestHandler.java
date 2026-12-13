@@ -13,7 +13,6 @@ public final class WineRequestHandler {
     static { System.loadLibrary("ludashix11"); }
     private static final String TAG = "WineRequestHandler";
     private static final int OPEN_URL = 1, WRITE_CLIPBOARD = 2, READ_CLIPBOARD = 3;
-    private static final int MAX_CHARS = 524287;
     private final Activity activity;
     private long handle;
     private volatile boolean closed;
@@ -71,14 +70,14 @@ public final class WineRequestHandler {
             ClipboardManager manager = activity.getSystemService(ClipboardManager.class);
             if (manager == null) return null;
             if (code == WRITE_CLIPBOARD) {
-                String text = new String(payload, StandardCharsets.UTF_16LE).replace("\0", "");
+                String text = NativeWindows.clipboardText(payload);
+                if (text == null) return null;
                 manager.setPrimaryClip(ClipData.newPlainText("", text));
             } else if (code == READ_CLIPBOARD) {
                 ClipData clip = manager.getPrimaryClip();
                 CharSequence text = clip == null || clip.getItemCount() == 0 ? null : clip.getItemAt(0).getText();
                 if (text == null) return new byte[0];
-                if (text.length() > MAX_CHARS) return null;
-                return text.toString().getBytes(StandardCharsets.UTF_16LE);
+                return NativeWindows.clipboardBytes(text.toString());
             }
         } catch (RuntimeException ignored) {
             Log.w(TAG, "Android service unavailable");

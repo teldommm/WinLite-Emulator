@@ -17,7 +17,8 @@ public final class ShortcutCompanionProgram {
     private ShortcutCompanionProgram() {}
 
     public static File resolveFile(File driveC, String path) {
-        return path.startsWith("C:\\") ? new File(driveC, path.substring(3).replace('\\', '/')) : new File(path);
+        String[] parts = NativeWindows.splitDrive(path);
+        return "c".equals(parts[0]) ? new File(driveC, parts[1]) : new File(path);
     }
 
     public static String stage(Container container, File driveC, String path, EnvVars envVars) throws IOException {
@@ -41,20 +42,14 @@ public final class ShortcutCompanionProgram {
             if (root == null) throw new IOException("Executable is outside the container's mapped drives: " + path);
         }
 
-        String relative = root.relativize(target).toString();
-        if (relative.matches("(?s).*[\\\\:\"<>|?*\\p{Cntrl}].*") || !relative.toLowerCase(Locale.ROOT).endsWith(".exe")) {
-            throw new IOException("Unsupported Windows executable path: " + path);
-        }
-        String windowsPath = drive + ":\\" + relative.replace('/', '\\');
-        int separator = windowsPath.lastIndexOf('\\');
-        String directory = windowsPath.substring(0, Math.max(3, separator));
+        String[] command = NativeWindows.companion(drive, root.relativize(target).toString());
         // Wine imports the Unicode paths from the guest environment; cmd reads batch files in its OEM code page.
         String script = "@echo off\r\nsetlocal DisableDelayedExpansion\r\n"
                 + "cd /d \"%WINLITE_COMPANION_DIR%\" || exit /b\r\n"
                 + "start \"\" \"%WINLITE_COMPANION_EXE%\"\r\n";
         Files.write(new File(driveC, "windows/" + BATCH_NAME).toPath(), script.getBytes(StandardCharsets.US_ASCII));
-        envVars.put("WINLITE_COMPANION_DIR", directory);
-        envVars.put("WINLITE_COMPANION_EXE", windowsPath);
+        envVars.put("WINLITE_COMPANION_DIR", command[1]);
+        envVars.put("WINLITE_COMPANION_EXE", command[0]);
         return "C:\\windows\\" + BATCH_NAME;
     }
 }

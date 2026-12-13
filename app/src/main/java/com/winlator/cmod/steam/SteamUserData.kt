@@ -1,5 +1,6 @@
 package com.winlator.cmod.steam
 
+import com.winlator.cmod.core.NativeFileIndex
 import android.content.Context
 import androidx.compose.runtime.mutableIntStateOf
 import org.json.JSONArray
@@ -31,7 +32,7 @@ object SteamUserData {
     }
     fun cachedAchievements(context: Context): Map<Int, List<Achievement>> {
         revision.intValue
-        return root(context)?.listFiles().orEmpty().filter { it.name.startsWith("achievements-") }.mapNotNull { f ->
+        return root(context)?.let { NativeFileIndex.entries(it) }.orEmpty().filter { it.name.startsWith("achievements-") }.mapNotNull { f ->
             runCatching { val id = f.nameWithoutExtension.removePrefix("achievements-").toInt(); id to parseAchievements(JSONObject(f.readText()), id) }.getOrNull()
         }.toMap()
     }

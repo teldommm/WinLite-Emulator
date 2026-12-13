@@ -13,12 +13,9 @@ import com.winlator.cmod.contents.ContentsManager;
 import com.winlator.cmod.xenvironment.ImageFs;
 
 import java.io.File;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 public class WineInfo implements Parcelable {
     public static final WineInfo MAIN_WINE_VERSION = new WineInfo("proton", "9.0", "arm64ec");
-    private static final Pattern pattern = Pattern.compile("^(wine|proton)\\-([0-9\\.]+)\\-?([0-9\\.]+)?\\-(x86|x86_64|arm64ec)$");
     public final String version;
     public final String type;
     public String subversion;
@@ -127,9 +124,9 @@ public class WineInfo implements Parcelable {
             identifier = identifier.toLowerCase();
         }
 
-        Matcher matcher = pattern.matcher(identifier);
+        String[] runtime = NativeFileIndex.runtime(identifier);
 
-        if (matcher.find()) {
+        if (runtime != null) {
             String[] wineVersions = context.getResources().getStringArray(R.array.wine_entries);
             for (String wineVersion : wineVersions) {
                 if (wineVersion.contains(identifier)) {
@@ -142,7 +139,7 @@ public class WineInfo implements Parcelable {
             if (wineProfile != null && (wineProfile.type == ContentProfile.ContentType.CONTENT_TYPE_WINE || wineProfile.type == ContentProfile.ContentType.CONTENT_TYPE_PROTON))
                 path = contentsManager.getInstallDir(context, wineProfile).getPath();
 
-            return new WineInfo(matcher.group(1), matcher.group(2), matcher.group(3), matcher.group(4), path);
+            return new WineInfo(runtime[0], runtime[1], runtime[2], runtime[3], path);
         }
         else return new WineInfo(MAIN_WINE_VERSION.type, MAIN_WINE_VERSION.version, MAIN_WINE_VERSION.arch, imageFs.getRootDir().getPath() + "/opt/" + MAIN_WINE_VERSION.identifier());
     }

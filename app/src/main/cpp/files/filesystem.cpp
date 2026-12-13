@@ -212,10 +212,8 @@ extern "C" JNIEXPORT void JNICALL FS(copyTree)(JNIEnv* e,jclass,jbyteArray a,jby
         check(!S_ISLNK(st.st_mode),"Cannot copy a symbolic link");
         check(!source.starts_with(target+"/") && !target.starts_with(source+"/"),"Overlapping trees");
         Entry dst(target,true,&st);
-        auto method=cb ? e->GetMethodID(e->GetObjectClass(cb),"copied","([B)V") : nullptr;
-        check(!cb || method,"Missing copy callback");
-        auto report = progress ? e->GetMethodID(e->GetObjectClass(progress),"test","(J)Z") : nullptr;
-        check(!progress || report, "Missing transfer callback");
+        auto method=cb ? callbackMethod(e,cb,"copied","([B)V") : nullptr;
+        auto report = progress ? callbackMethod(e,progress,"test","(J)Z") : nullptr;
         Copy task{e,cb,method,mode_t(mode&0777),std::move(target),{},progress,report};
         task.run(src.parent.Get(),src.name.c_str(),dst.parent.Get(),dst.name);
         task.tick(true);

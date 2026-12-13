@@ -1,5 +1,6 @@
 package com.winlator.cmod.inputcontrols;
 
+import com.winlator.cmod.math.NativeInput;
 import android.graphics.Rect;
 
 import com.winlator.cmod.widget.InputControlsView;
@@ -12,7 +13,6 @@ public class RangeScroller {
     private final InputControlsView inputControlsView;
     private final ControlElement element;
     private float scrollOffset;
-    private float currentOffset;
     private float lastPosition;
     private long touchTime;
     private Binding binding = Binding.NONE;
@@ -48,8 +48,7 @@ public class RangeScroller {
 
     public byte[] getRangeIndex() {
         ControlElement.Range range = element.getRange();
-        byte from = (byte)Math.floor((scrollOffset / getElementSize()) % range.max);
-        if (from < 0) from = (byte)(range.max + from);
+        byte from = (byte)NativeInput.rangeIndex(scrollOffset, getElementSize(), range.max);
         byte to = (byte)(from + element.getBindingCount() + 1);
         return new byte[]{from, to};
     }
@@ -57,9 +56,8 @@ public class RangeScroller {
     private Binding getBindingByPosition(float x, float y) {
         Rect boundingBox = element.getBoundingBox();
         ControlElement.Range range = element.getRange();
-        float offset = element.getOrientation() == 0 ? x - boundingBox.left - currentOffset : y - boundingBox.top - currentOffset;
-        int index = (int)Math.floor((offset / getElementSize()) % range.max);
-        if (index < 0) index = range.max + index;
+        float local = element.getOrientation() == 0 ? x - boundingBox.left : y - boundingBox.top;
+        int index = NativeInput.rangeIndex(local + scrollOffset, getElementSize(), range.max);
 
         switch (range) {
             case FROM_A_TO_Z:
@@ -110,21 +108,13 @@ public class RangeScroller {
             float position = element.getOrientation() == 0 ? x : y;
             float deltaPosition = position - lastPosition;
 
-            // Same tap slop as the touch area, in dp (was 10 raw px: ~3-4 dp on most phones, so a
-            // slightly shaky tap turned into a scroll).
-            float slopPx = TouchpadView.TAP_TRAVEL_DP * inputControlsView.getResources().getDisplayMetrics().density;
-            if (Math.abs(deltaPosition) >= slopPx) {
+            float density = inputControlsView.getResources().getDisplayMetrics().density;
+            float next = NativeInput.rangeScroll(scrollOffset, deltaPosition, getScrollSize(),
+                    scrolling ? 0 : TouchpadView.TAP_TRAVEL_DP * density);
+            if (!Float.isNaN(next)) {
                 scrolling = true;
                 destroyTimer();
-            }
-
-            if (scrolling) {
-                currentOffset += deltaPosition;
-
-                float scrollSize = getScrollSize();
-                scrollOffset = -currentOffset % scrollSize;
-                if (scrollOffset < 0) scrollOffset = scrollSize + scrollOffset;
-
+                scrollOffset = next;
                 lastPosition = position;
                 inputControlsView.invalidate();
             }

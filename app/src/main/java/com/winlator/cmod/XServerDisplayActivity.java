@@ -150,9 +150,7 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
-import java.io.BufferedReader;
 import java.io.File;
-import java.io.FileReader;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -453,24 +451,13 @@ public class XServerDisplayActivity extends AppCompatActivity {
 
         int containerId = getIntent().getIntExtra("container_id", 0);
         Log.d("XServerDisplayActivity", "Container ID from Intent: " + containerId);
-        if (containerId == 0) {
-            Log.d("XServerDisplayActivity", "Container ID is 0, attempting to parse from .desktop file");
-
-        }
-
-        if (containerId == 0 && shortcutPath != null && !shortcutPath.isEmpty()) {
-            File shortcutFile = new File(shortcutPath);
-            containerId = parseContainerIdFromDesktopFile(shortcutFile);
-            Log.d("XServerDisplayActivity", "Parsed Container ID from .desktop file: " + containerId);
-        }
-
         playtimePrefs = getSharedPreferences("playtime_stats", MODE_PRIVATE);
         shortcutName = getIntent().getStringExtra("shortcut_name");
-
         if (shortcutPath != null && !shortcutPath.isEmpty()) {
-            if (shortcutName == null || shortcutName.isEmpty()) {
-                shortcutName = parseShortcutNameFromDesktopFile(new File(shortcutPath));
-                Log.d("XServerDisplayActivity", "Parsed Shortcut Name from .desktop file: " + shortcutName);
+            if (containerId == 0 || shortcutName == null || shortcutName.isEmpty()) {
+                Shortcut.Metadata metadata = new Shortcut.Metadata(new File(shortcutPath));
+                if (containerId == 0) containerId = metadata.containerId;
+                if (shortcutName == null || shortcutName.isEmpty()) shortcutName = metadata.name;
             }
         } else {
             Log.d("XServerDisplayActivity", "No shortcut path provided, skipping shortcut parsing.");
@@ -715,24 +702,6 @@ public class XServerDisplayActivity extends AppCompatActivity {
             configChangedCallback = runnable;
         } else
             runnable.run();
-    }
-
-    private int parseContainerIdFromDesktopFile(File desktopFile) {
-        int containerId = 0;
-        if (desktopFile.exists()) {
-            try (BufferedReader reader = new BufferedReader(new FileReader(desktopFile))) {
-                String line;
-                while ((line = reader.readLine()) != null) {
-                    if (line.startsWith("container_id:")) {
-                        containerId = Integer.parseInt(line.substring("container_id:".length()).trim());
-                        break;
-                    }
-                }
-            } catch (IOException | NumberFormatException e) {
-                Log.e("XServerDisplayActivity", "Error parsing container_id from .desktop file", e);
-            }
-        }
-        return containerId;
     }
 
     // The drawn cursor is only shown in Trackpad mode, where it is the thing the finger moves
@@ -1680,24 +1649,6 @@ public class XServerDisplayActivity extends AppCompatActivity {
             if (rootView != null) rootView.removeView(controlsEditorHost);
             controlsEditorHost = null;
         }
-    }
-
-    private String parseShortcutNameFromDesktopFile(File desktopFile) {
-        String shortcutName = "";
-        if (desktopFile.exists()) {
-            try (BufferedReader reader = new BufferedReader(new FileReader(desktopFile))) {
-                String line;
-                while ((line = reader.readLine()) != null) {
-                    if (line.startsWith("Name=")) {
-                        shortcutName = line.substring("Name=".length()).trim();
-                        break;
-                    }
-                }
-            } catch (IOException e) {
-                Log.e("XServerDisplayActivity", "Error reading shortcut name from .desktop file", e);
-            }
-        }
-        return shortcutName;
     }
 
     private final ScreenSidebarState screenSidebarState = new ScreenSidebarState();
@@ -3016,45 +2967,7 @@ public class XServerDisplayActivity extends AppCompatActivity {
         String args = "";
 
         if (shortcut != null) {
-            String execArgs = shortcut.getExtra("execArgs");
-            execArgs = !execArgs.isEmpty() ? " " + execArgs : "";
-
-            if (shortcut.path.endsWith(".lnk")) {
-                args += "\"" + shortcut.path + "\"" + execArgs;
-            } else {
-                int closingQuote = shortcut.path.startsWith("\"") ? shortcut.path.indexOf('"', 1) : -1;
-                String fullPath = closingQuote > 0 ? shortcut.path.substring(1, closingQuote) : shortcut.path.replace("\"", "");
-                if (closingQuote > 0) {
-                    execArgs = shortcut.path.substring(closingQuote + 1) + execArgs;
-                }
-                String exeDir;
-                String filename;
-
-                if (fullPath.contains("\\")) {
-                    int lastSlash = fullPath.lastIndexOf("\\");
-                    if (lastSlash != -1) {
-                        int dirEnd = lastSlash == 2 && fullPath.charAt(1) == ':' ? lastSlash + 1 : lastSlash;
-                        exeDir = fullPath.substring(0, dirEnd);
-                        filename = fullPath.substring(lastSlash + 1);
-                    } else {
-                        exeDir = "D:\\";
-                        filename = fullPath;
-                    }
-                } else {
-                    exeDir = FileUtils.getDirname(fullPath);
-                    filename = FileUtils.getName(fullPath);
-                }
-
-                int dotIndex = filename.lastIndexOf(".");
-                int spaceIndex = (closingQuote == -1 && dotIndex != -1) ? filename.indexOf(" ", dotIndex) : -1;
-
-                if (spaceIndex != -1) {
-                    execArgs = filename.substring(spaceIndex + 1) + execArgs;
-                    filename = filename.substring(0, spaceIndex);
-                }
-
-                args += "/dir " + StringUtils.escapeDOSPath(exeDir) + " \"" + filename + "\"" + execArgs;
-            }
+            args = shortcut.launchArguments();
         } else {
 
             if (envVars.has("EXTRA_EXEC_ARGS")) {
@@ -3071,19 +2984,7 @@ public class XServerDisplayActivity extends AppCompatActivity {
     }
 
     private String getExecutable() {
-        String filename = "wfm.exe";
-        if (shortcut != null && shortcut.path != null) {
-            String cleanPath = shortcut.path.replace("\"", "");
-            int lastSlash = cleanPath.lastIndexOf('/');
-            int lastBackslash = cleanPath.lastIndexOf('\\');
-            int lastSeparator = Math.max(lastSlash, lastBackslash);
-            if (lastSeparator != -1) {
-                filename = cleanPath.substring(lastSeparator + 1);
-            } else {
-                filename = cleanPath;
-            }
-        }
-        return filename;
+        return shortcut == null || shortcut.path == null ? "wfm.exe" : shortcut.getExecutable();
     }
 
     public XServer getXServer() {

@@ -127,7 +127,7 @@ public final class GameSaveManager {
     }
 
     private static List<File> listBackups(File dir) {
-        File[] files = dir.listFiles((d, name) -> name.toLowerCase(Locale.ROOT).endsWith(".zip"));
+        File[] files = NativeFileIndex.endingIn(dir, ".zip");
         if (files == null || files.length == 0) return new ArrayList<>();
         List<File> list = new ArrayList<>(java.util.Arrays.asList(files));
         list.sort((a, b) -> Long.compare(b.lastModified(), a.lastModified()));

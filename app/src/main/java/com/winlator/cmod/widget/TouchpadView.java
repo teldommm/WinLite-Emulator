@@ -1,5 +1,6 @@
 package com.winlator.cmod.widget;
 
+import com.winlator.cmod.math.NativeInput;
 import android.annotation.SuppressLint;
 import android.content.Context;
 import android.content.SharedPreferences;
@@ -36,13 +37,11 @@ import com.winlator.cmod.xserver.XServer;
 public class TouchpadView extends View {
     // Indexed by pointer id; on-screen controls hold pointers too, so a touch-area finger can get
     // a high id (it used to be 4, and a 5th finger was ignored while 4 were on controls).
-    private static final byte MAX_FINGERS = 10;
-    private static final short MAX_TWO_FINGERS_SCROLL_DISTANCE = 350;
+    private static final byte MAX_FINGERS = 32;
     public static final short MAX_TAP_MILLISECONDS = 200;
     // Touch-area gesture thresholds in dp of the physical screen. They used to be X-server pixels,
     // so taps and scrolling got stricter or looser with the game resolution.
     public static final float TAP_TRAVEL_DP = 8f;
-    private static final float SCROLL_STEP_DP = 36f;
     // How long a synthesized click (tap, long press) keeps the button down, so games that poll
     // the button state once per frame still see it.
     private static final long CLICK_HOLD_MS = 30;
@@ -52,7 +51,7 @@ public class TouchpadView extends View {
     private volatile float sensitivity = 1.0f;
     private Finger fingerPointerButtonLeft;
     private Finger fingerPointerButtonRight;
-    private float scrollAccumY = 0;
+    private final float[] scrollState = new float[2];
     private boolean scrolling = false;
     private final XServer xServer;
     private Runnable fourFingersTapCallback;
@@ -99,13 +98,8 @@ public class TouchpadView extends View {
     // In dp of the physical screen (were 100 raw px and 100 X-server px: the first depended on
     // the screen density, the second on the game resolution).
     private static final float TOUCHSCREEN_DOUBLE_TAP_DISTANCE_DP = 36f;
-    private static final float TOUCHSCREEN_SCROLL_STEP_DP = 36f;
-    private int tsPrimaryId = -1;
-    private int tsSecondaryId = -1;
-    private boolean tsScrolled = false;
-    private long tsSecondaryDownTime;
-    private float tsScrollLastY;
-    private float tsScrollAccum;
+    private final long[] screenGesture = new long[6];
+    private final float[] screenY = new float[32];
     private long lastTapDownTime;
     private float lastTapRawX, lastTapRawY;
     private int lastTapX, lastTapY;
@@ -247,12 +241,12 @@ public class TouchpadView extends View {
         }
 
         private boolean isTap() {
-            return (System.currentTimeMillis() - touchTime) < MAX_TAP_MILLISECONDS && travelDistance() < TAP_TRAVEL_DP;
+            return NativeInput.tap(rawX - startRawX, rawY - startRawY, density, TAP_TRAVEL_DP,
+                    System.currentTimeMillis() - touchTime, MAX_TAP_MILLISECONDS);
         }
 
-        /** Distance from the touch-down point, in dp of the physical screen. */
-        private float travelDistance() {
-            return (float)Math.hypot(rawX - startRawX, rawY - startRawY) / density;
+        private boolean moved() {
+            return !NativeInput.tap(rawX - startRawX, rawY - startRawY, density, TAP_TRAVEL_DP, 0, 1);
         }
     }
 
@@ -365,7 +359,7 @@ public class TouchpadView extends View {
             case MotionEvent.ACTION_DOWN:
             case MotionEvent.ACTION_POINTER_DOWN:
                 if (event.isFromSource(InputDevice.SOURCE_MOUSE)) return true;
-                scrollAccumY = 0;
+                scrollState[NativeInput.PAD] = 0;
                 scrolling = false;
                 fingers[pointerId] = new Finger(event.getX(actionIndex), event.getY(actionIndex), event.getEventTime());
                 numFingers++;
@@ -442,80 +436,42 @@ public class TouchpadView extends View {
     // they were apart — and fed absolute coordinates to Relative Mouse as if they were deltas.)
     private boolean handleTouchscreenEvent(MotionEvent event) {
         int action = event.getActionMasked();
-        int actionIndex = event.getActionIndex();
-        int pointerId = event.getPointerId(actionIndex);
-
-        switch (action) {
-            case MotionEvent.ACTION_DOWN:
-            case MotionEvent.ACTION_POINTER_DOWN: {
-                if (event.isFromSource(InputDevice.SOURCE_MOUSE) || ignoresPointer(pointerId)) break;
-                if (tsPrimaryId == -1) {
-                    tsPrimaryId = pointerId;
-                    tsSecondaryId = -1;
-                    touchscreenPrimaryDown(event.getX(actionIndex), event.getY(actionIndex));
-                } else if (tsSecondaryId == -1) {
-                    tsSecondaryId = pointerId;
-                    tsScrolled = false;
-                    tsScrollAccum = 0;
-                    tsSecondaryDownTime = System.currentTimeMillis();
-                    tsScrollLastY = touchscreenMidY(event);
-                }
-                break;
+        if (action == MotionEvent.ACTION_CANCEL) {
+            resetInputState();
+            return true;
+        }
+        int index = event.getActionIndex();
+        int id = event.getPointerId(index);
+        if ((action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN)
+                && (event.isFromSource(InputDevice.SOURCE_MOUSE) || ignoresPointer(id))) return true;
+        int present = 0;
+        for (int i = 0; i < event.getPointerCount(); i++) {
+            int pointer = event.getPointerId(i);
+            if (pointer >= screenY.length || ignoresPointer(pointer)) continue;
+            present |= 1 << pointer;
+            screenY[pointer] = event.getY(i);
+        }
+        int command = NativeInput.screenGesture(screenGesture, action, id, event.getEventTime(),
+                screenY, present, density);
+        if (command == NativeInput.PRESS) {
+            touchscreenPrimaryDown(event.getX(index), event.getY(index));
+        } else if (command >= NativeInput.MOVE_BASE) {
+            int primary = event.findPointerIndex(command - NativeInput.MOVE_BASE);
+            if (primary >= 0) {
+                float[] p = transformAbsolutePoint(event.getX(primary), event.getY(primary));
+                xServer.injectPointerMove((int) p[0], (int) p[1]);
             }
-            case MotionEvent.ACTION_MOVE: {
-                if (tsPrimaryId == -1 || ignoresPointer(tsPrimaryId)) break;
-                if (tsSecondaryId != -1) {
-                    float midY = touchscreenMidY(event);
-                    if (Float.isNaN(midY)) break;
-                    tsScrollAccum += midY - tsScrollLastY;
-                    tsScrollLastY = midY;
-                    if (Math.abs(tsScrollAccum) >= TOUCHSCREEN_SCROLL_STEP_DP) {
-                        // Scrolling: never keep the left button held while doing it.
-                        if (xServer.pointer.isButtonPressed(Pointer.Button.BUTTON_LEFT)) {
-                            xServer.injectPointerButtonRelease(Pointer.Button.BUTTON_LEFT);
-                        }
-                        Pointer.Button button = tsScrollAccum > 0 ? Pointer.Button.BUTTON_SCROLL_UP : Pointer.Button.BUTTON_SCROLL_DOWN;
-                        xServer.injectPointerButtonPress(button);
-                        xServer.injectPointerButtonRelease(button);
-                        tsScrollAccum = 0;
-                        tsScrolled = true;
-                    }
-                } else {
-                    int index = event.findPointerIndex(tsPrimaryId);
-                    if (index < 0) break;
-                    float[] p = transformAbsolutePoint(event.getX(index), event.getY(index));
-                    xServer.injectPointerMove((int) p[0], (int) p[1]);
-                }
-                break;
+        } else if (command != 0 && (command != NativeInput.RIGHT_TAP || tapToClickEnabled)) {
+            if (xServer.pointer.isButtonPressed(Pointer.Button.BUTTON_LEFT)) {
+                xServer.injectPointerButtonRelease(Pointer.Button.BUTTON_LEFT);
             }
-            case MotionEvent.ACTION_POINTER_UP:
-            case MotionEvent.ACTION_UP: {
-                if (pointerId == tsSecondaryId) {
-                    boolean quick = System.currentTimeMillis() - tsSecondaryDownTime < 300;
-                    if (!tsScrolled && quick && tapToClickEnabled) {
-                        if (xServer.pointer.isButtonPressed(Pointer.Button.BUTTON_LEFT)) {
-                            xServer.injectPointerButtonRelease(Pointer.Button.BUTTON_LEFT);
-                        }
-                        clickRightHeld();
-                    }
-                    tsSecondaryId = -1;
-                } else if (pointerId == tsPrimaryId) {
-                    if (xServer.pointer.isButtonPressed(Pointer.Button.BUTTON_LEFT)) {
-                        xServer.injectPointerButtonRelease(Pointer.Button.BUTTON_LEFT);
-                    }
-                    // The gesture ends with its first finger; a remaining second finger is ignored.
-                    tsPrimaryId = -1;
-                    tsSecondaryId = -1;
-                }
-                if (action == MotionEvent.ACTION_UP) {
-                    tsPrimaryId = -1;
-                    tsSecondaryId = -1;
-                }
-                break;
+            if (command == NativeInput.RIGHT_TAP) clickRightHeld();
+            else if (command == NativeInput.SCROLL_UP || command == NativeInput.SCROLL_DOWN) {
+                Pointer.Button button = command == NativeInput.SCROLL_UP
+                        ? Pointer.Button.BUTTON_SCROLL_UP : Pointer.Button.BUTTON_SCROLL_DOWN;
+                xServer.injectPointerButtonPress(button);
+                xServer.injectPointerButtonRelease(button);
             }
-            case MotionEvent.ACTION_CANCEL:
-                resetInputState();
-                break;
         }
         return true;
     }
@@ -525,8 +481,8 @@ public class TouchpadView extends View {
         int x = (int) p[0];
         int y = (int) p[1];
         long now = System.currentTimeMillis();
-        boolean near = Math.hypot(rawX - lastTapRawX, rawY - lastTapRawY) / density < TOUCHSCREEN_DOUBLE_TAP_DISTANCE_DP;
-        if (now - lastTapDownTime < TOUCHSCREEN_DOUBLE_TAP_MS && near) {
+        if (NativeInput.tap(rawX - lastTapRawX, rawY - lastTapRawY, density,
+                TOUCHSCREEN_DOUBLE_TAP_DISTANCE_DP, now - lastTapDownTime, TOUCHSCREEN_DOUBLE_TAP_MS)) {
             // Second tap of a double tap: hit exactly the same spot as the first.
             x = lastTapX;
             y = lastTapY;
@@ -545,20 +501,11 @@ public class TouchpadView extends View {
         }
     }
 
-    // Average Y of the two touchscreen fingers in dp of the physical screen, NaN if either is gone.
-    private float touchscreenMidY(MotionEvent event) {
-        int a = event.findPointerIndex(tsPrimaryId);
-        int b = event.findPointerIndex(tsSecondaryId);
-        if (a < 0 || b < 0) return Float.NaN;
-        return (event.getY(a) + event.getY(b)) * 0.5f / density;
-    }
-
-    // Trackpad long press: one finger held still for LONG_PRESS_RIGHT_CLICK_MS = right click.
     private void onLongPress() {
         if (!tapToClickEnabled || numFingers != 1) return;
         Finger finger = null;
         for (byte i = 0; i < MAX_FINGERS; i++) if (fingers[i] != null) { finger = fingers[i]; break; }
-        if (finger == null || finger.travelDistance() >= TAP_TRAVEL_DP) return;
+        if (finger == null || finger.moved()) return;
         longPressActive = true;
         if (xServer.pointer.isButtonPressed(Pointer.Button.BUTTON_LEFT)) {
             xServer.injectPointerButtonRelease(Pointer.Button.BUTTON_LEFT);
@@ -578,22 +525,17 @@ public class TouchpadView extends View {
     }
 
     private void handleFingerUp(Finger finger1) {
-        switch (numFingers) {
-            case 1:
-                if (tapToClickEnabled && finger1.isTap()) pressPointerButtonLeft(finger1);
-                break;
-            case 2:
-                Finger finger2 = findSecondFinger(finger1);
-                if (tapToClickEnabled && finger2 != null && finger1.isTap()) pressPointerButtonRight(finger1);
-                break;
-            case 4:
-                if (fourFingersTapCallback != null) {
-                    for (byte i = 0; i < MAX_FINGERS; i++) {
-                        if (fingers[i] != null && !fingers[i].isTap()) return;
-                    }
-                    fourFingersTapCallback.run();
-                }
-                break;
+        boolean firstTap = finger1.isTap();
+        boolean allTap = firstTap;
+        if (numFingers == 4) {
+            for (Finger finger : fingers) {
+                if (finger != null && !finger.isTap()) allTap = false;
+            }
+        }
+        switch (NativeInput.tapAction(numFingers, firstTap, allTap, tapToClickEnabled)) {
+            case 1: pressPointerButtonLeft(finger1); break;
+            case 2: if (findSecondFinger(finger1) != null) pressPointerButtonRight(finger1); break;
+            case 4: if (fourFingersTapCallback != null) fourFingersTapCallback.run(); break;
         }
 
         releasePointerButtonLeft(finger1);
@@ -601,33 +543,24 @@ public class TouchpadView extends View {
     }
 
     private void handleFingerMove(Finger finger1, long eventTimeMs) {
-        if (finger1.travelDistance() >= TAP_TRAVEL_DP) longPressHandler.removeCallbacks(longPressRunnable);
+        boolean moved = finger1.moved();
+        if (moved) longPressHandler.removeCallbacks(longPressRunnable);
         boolean skipPointerMove = false;
 
         Finger finger2 = numFingers == 2 ? findSecondFinger(finger1) : null;
         if (finger2 != null) {
-            final float resolutionScale = 1000.0f / Math.min(xServer.screenInfo.width, xServer.screenInfo.height);
-            float currDistance = (float)Math.hypot(finger1.x - finger2.x, finger1.y - finger2.y) * resolutionScale;
-
-            if (currDistance < MAX_TWO_FINGERS_SCROLL_DISTANCE) {
-                // Midpoint movement in dp: each finger contributes only its own half. (Each call
-                // used to add the whole midpoint change, so one finger's move was counted twice.)
-                scrollAccumY += (finger1.rawY - finger1.lastRawY) * 0.5f / density;
-
-                if (scrollAccumY < -SCROLL_STEP_DP) {
-                    xServer.injectPointerButtonPress(Pointer.Button.BUTTON_SCROLL_DOWN);
-                    xServer.injectPointerButtonRelease(Pointer.Button.BUTTON_SCROLL_DOWN);
-                    scrollAccumY = 0;
-                }
-                else if (scrollAccumY > SCROLL_STEP_DP) {
-                    xServer.injectPointerButtonPress(Pointer.Button.BUTTON_SCROLL_UP);
-                    xServer.injectPointerButtonRelease(Pointer.Button.BUTTON_SCROLL_UP);
-                    scrollAccumY = 0;
+            int steps = NativeInput.scroll(scrollState, NativeInput.PAD, finger1.rawY - finger1.lastRawY,
+                    finger1.x - finger2.x, finger1.y - finger2.y,
+                    Math.min(xServer.screenInfo.width, xServer.screenInfo.height), density);
+            if (steps != NativeInput.DRAG) {
+                if (steps != 0) {
+                    Pointer.Button button = steps > 0 ? Pointer.Button.BUTTON_SCROLL_UP : Pointer.Button.BUTTON_SCROLL_DOWN;
+                    xServer.injectPointerButtonPress(button);
+                    xServer.injectPointerButtonRelease(button);
                 }
                 scrolling = true;
-            }
-            else if (tapToClickEnabled && currDistance >= MAX_TWO_FINGERS_SCROLL_DISTANCE && !xServer.pointer.isButtonPressed(Pointer.Button.BUTTON_LEFT) &&
-                     finger2.travelDistance() < TAP_TRAVEL_DP) {
+            } else if (tapToClickEnabled && !xServer.pointer.isButtonPressed(Pointer.Button.BUTTON_LEFT)
+                    && !finger2.moved()) {
                 pressPointerButtonLeft(finger1);
                 skipPointerMove = true;
             }
@@ -636,10 +569,10 @@ public class TouchpadView extends View {
         boolean drivesCursor = true;
         if (cursorFinger != null && !isActiveFinger(cursorFinger)) cursorFinger = null;
         if (numFingers <= 1) {
-            if (finger1.travelDistance() >= TAP_TRAVEL_DP) cursorFinger = finger1;
+            if (moved) cursorFinger = finger1;
         }
         else {
-            if (cursorFinger == null && finger1.travelDistance() >= TAP_TRAVEL_DP) cursorFinger = finger1;
+            if (cursorFinger == null && moved) cursorFinger = finger1;
             drivesCursor = finger1 == cursorFinger;
         }
 
@@ -823,16 +756,11 @@ public class TouchpadView extends View {
     // notches, and Relative Mouse gets the Windows standard 120 per notch (it used to be 1 for an
     // uncaptured mouse and 270 for a captured one).
     private static final int WHEEL_DELTA = 120;
-    private float wheelAccum = 0;
 
     /** Vertical wheel movement in notches (positive = up / away from the user). */
     public void injectWheel(float scrollY) {
-        if (scrollY == 0) return;
-        if (Math.signum(scrollY) != Math.signum(wheelAccum)) wheelAccum = 0;
-        wheelAccum += scrollY;
-        int notches = (int) wheelAccum;
+        int notches = NativeInput.scroll(scrollState, NativeInput.WHEEL, scrollY, 0, 0, 0, density);
         if (notches == 0) return;
-        wheelAccum -= notches;
         if (xServer.isRelativeMouseMovement()) {
             WinHandler winHandler = xServer.getWinHandler();
             if (winHandler != null) winHandler.mouseEvent(MouseEventFlags.WHEEL, 0, 0, notches * WHEEL_DELTA);
@@ -968,16 +896,15 @@ public class TouchpadView extends View {
         longPressHandler.removeCallbacks(longPressRunnable);
         longPressActive = false;
         scrolling = false;
-        scrollAccumY = 0;
+        scrollState[NativeInput.PAD] = 0;
         for (byte i = 0; i < MAX_FINGERS; i++) fingers[i] = null;
         numFingers = 0;
         cursorFinger = null;
         externalMouseAnchored = false;
-        wheelAccum = 0;
+        scrollState[NativeInput.WHEEL] = 0;
         fingerPointerButtonLeft = null;
         fingerPointerButtonRight = null;
-        tsPrimaryId = -1;
-        tsSecondaryId = -1;
+        java.util.Arrays.fill(screenGesture, 0L);
         gestureMode = -1;
         if (xServer.pointer.isButtonPressed(Pointer.Button.BUTTON_LEFT)) xServer.injectPointerButtonRelease(Pointer.Button.BUTTON_LEFT);
         if (xServer.pointer.isButtonPressed(Pointer.Button.BUTTON_RIGHT)) xServer.injectPointerButtonRelease(Pointer.Button.BUTTON_RIGHT);

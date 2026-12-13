@@ -1,5 +1,6 @@
 package com.winlator.cmod.xenvironment;
 
+import com.winlator.cmod.core.NativeFileIndex;
 import com.winlator.cmod.xenvironment.components.ALSAComponent;
 import com.winlator.cmod.ui.UiStrings;
 import android.content.Context;
@@ -222,7 +223,7 @@ public abstract class ImageFsInstaller {
 
     private static void clearRootDir(File rootDir) {
         if (rootDir.isDirectory()) {
-            File[] files = rootDir.listFiles();
+            File[] files = NativeFileIndex.entries(rootDir);
             if (files != null) {
                 for (File file : files) {
                     if (file.isDirectory()) {

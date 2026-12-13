@@ -1,5 +1,7 @@
 package com.winlator.cmod.container;
 
+import com.winlator.cmod.core.NativeWindows;
+import com.winlator.cmod.core.NativeFileIndex;
 import android.content.Context;
 import android.os.Environment;
 import android.util.Log;
@@ -305,7 +307,7 @@ public final class SaveProfiles {
      * taken. If the shortcuts cannot be listed, nothing is taken.
      */
     private static File findOrphan(Shortcut shortcut) {
-        File[] dirs = getRoot().listFiles(File::isDirectory);
+        File[] dirs = NativeFileIndex.folders(getRoot());
         if (dirs == null || dirs.length == 0) return null;
         ContainerManager manager = shortcut.container != null ? shortcut.container.getManager() : null;
         if (manager == null) return null;
@@ -355,11 +357,11 @@ public final class SaveProfiles {
 
     private static String normalizeExe(String path) {
         if (path == null) return "";
-        return path.trim().replace('/', '\\').toLowerCase(Locale.ROOT);
+        return NativeWindows.dos(path.trim()).toLowerCase(Locale.ROOT);
     }
 
     private static File findById(String id) {
-        File[] dirs = getRoot().listFiles(File::isDirectory);
+        File[] dirs = NativeFileIndex.folders(getRoot());
         if (dirs == null) return null;
         for (File dir : dirs) {
             if (COMMON_DIR.equals(dir.getName())) continue;

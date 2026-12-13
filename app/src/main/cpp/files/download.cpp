@@ -4,11 +4,6 @@
 using namespace winlite::files;
 namespace {
 enum Status { Ok, Canceled, SizeMismatch, HashMismatch, StorageError };
-struct Frame {
-    JNIEnv* env;
-    explicit Frame(JNIEnv* e):env(e) { check(!e->PushLocalFrame(8),"No JNI frame"); }
-    ~Frame() { env->PopLocalFrame(nullptr); }
-};
 }
 
 extern "C" JNIEXPORT jint JNICALL
@@ -58,7 +53,7 @@ Java_com_winlator_cmod_core_Downloader_00024Transfer_save(
     report();
     for (jsize i=0;i<count;++i) {
         if (canceled()) return Canceled;
-        Frame frame(e);
+        LocalFrame frame(e);
         auto stream=e->CallObjectMethod(self,openPart,i);
         check(!e->ExceptionCheck() && stream,"Missing response");
         jlong declared=e->CallLongMethod(self,length);

@@ -5,7 +5,7 @@
 namespace ludashi::x11 {
 
 OwnedDescriptor::~OwnedDescriptor() {
-    if (fd >= 0) close(fd);
+    Reset();
 }
 
 void OwnedDescriptor::Reset(int replacement) noexcept {

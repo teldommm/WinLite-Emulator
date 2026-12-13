@@ -1,5 +1,6 @@
 package com.winlator.cmod.steam
 
+import com.winlator.cmod.core.NativeFileIndex
 import com.winlator.cmod.core.NativeLibraryIndex
 import com.winlator.cmod.core.FileUtils
 import android.content.Context
@@ -32,7 +33,7 @@ object SteamLibrary {
                 .put("type", common?.optString("type").orEmpty().ifBlank { "game" })
                 .put("name", common?.optString("name").orEmpty().ifBlank { "Steam game" })
         }
-        val artworkNames = File(context.cacheDir, "steam-art").list()?.toSet().orEmpty()
+        val artworkNames = NativeFileIndex.names(File(context.cacheDir, "steam-art"))?.toSet().orEmpty()
         val preferences = context.getSharedPreferences("steam-settings", 0)
         return (owned + installed.values).distinctBy { it.optInt("id") }.mapNotNull { app ->
             val id = app.optInt("id")

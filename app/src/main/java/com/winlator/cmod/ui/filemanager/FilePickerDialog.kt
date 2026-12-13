@@ -325,7 +325,7 @@ private fun storageRoots(context: Context): List<PickerRoot> {
         }
     }
 
-    File("/storage").listFiles()?.sortedBy { it.name.lowercase(Locale.ROOT) }?.forEach { entry ->
+    NativeFileIndex.entries(File("/storage"))?.sortedBy { it.name.lowercase(Locale.ROOT) }?.forEach { entry ->
         if (entry.name != "emulated" && entry.name != "self") addExternal(entry)
     }
     return result

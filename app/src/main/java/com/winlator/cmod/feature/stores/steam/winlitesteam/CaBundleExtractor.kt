@@ -1,5 +1,6 @@
 package com.winlator.cmod.feature.stores.steam.winlitesteam
 
+import com.winlator.cmod.core.NativeFileIndex
 import android.content.Context
 import timber.log.Timber
 import java.io.File
@@ -26,8 +27,7 @@ object CaBundleExtractor {
             Timber.w("WinLiteSteam CA bundle: %s missing, TLS will fail", SYS_CA_DIR)
             return ""
         }
-        val pems = src.listFiles { f -> f.isFile && f.name.endsWith(".0") }
-            ?: emptyArray()
+        val pems = NativeFileIndex.regular(src)?.filter { it.name.endsWith(".0") }.orEmpty()
         if (pems.isEmpty()) {
             Timber.w("WinLiteSteam CA bundle: no *.0 files under %s", SYS_CA_DIR)
             return ""

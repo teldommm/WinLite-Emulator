@@ -1,5 +1,6 @@
 package com.winlator.cmod.contents;
 
+import com.winlator.cmod.core.NativeWindows;
 import android.content.Context;
 import android.util.Log;
 
@@ -52,7 +53,7 @@ public final class D7VKManager {
 
     public static boolean isD7VKAssetRequest(String assetFile) {
         if (assetFile == null) return false;
-        String normalized = assetFile.replace('\\', '/');
+        String normalized = NativeWindows.unix(assetFile);
         if (BUNDLED_ASSET.equalsIgnoreCase(normalized)) return true;
         int slash = normalized.lastIndexOf('/');
         String name = slash >= 0 ? normalized.substring(slash + 1) : normalized;
@@ -62,7 +63,7 @@ public final class D7VKManager {
 
     public static String selectionFromAssetRequest(String assetFile) {
         if (assetFile == null) return "";
-        String normalized = assetFile.replace('\\', '/');
+        String normalized = NativeWindows.unix(assetFile);
         if (BUNDLED_ASSET.equalsIgnoreCase(normalized)) return "d7vk";
         int slash = normalized.lastIndexOf('/');
         String file = slash >= 0 ? normalized.substring(slash + 1) : normalized;

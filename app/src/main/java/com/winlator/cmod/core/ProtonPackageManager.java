@@ -71,9 +71,7 @@ public abstract class ProtonPackageManager {
     }
 
     public static boolean isInstalled(Context context, String identifier) {
-        File installDir = getInstallDir(context, identifier);
-        File[] files = installDir.listFiles();
-        return installDir.isDirectory() && files != null && files.length > 0;
+        return NativeFileIndex.populated(getInstallDir(context, identifier));
     }
 
     public static List<String> getInstalledIdentifiers(Context context) {
@@ -90,15 +88,9 @@ public abstract class ProtonPackageManager {
      * removable instead of silently disappearing.
      */
     public static List<String> getInstalledUnlisted(Context context) {
-        ArrayList<String> found = new ArrayList<>();
-        File[] folders = new File(ImageFs.find(context).getRootDir(), "opt").listFiles();
-        if (folders == null) return found;
-        for (File folder : folders) {
-            String name = folder.getName();
-            if (!folder.isDirectory() || !name.startsWith("proton-") || isKnownPackage(name)) continue;
-            File[] files = folder.listFiles();
-            if (files != null && files.length > 0) found.add(name);
-        }
+        File opt = new File(ImageFs.find(context).getRootDir(), "opt");
+        List<String> found = NativeFileIndex.runtimes(opt, "proton-");
+        found.removeIf(ProtonPackageManager::isKnownPackage);
         Collections.sort(found);
         return found;
     }

@@ -1,5 +1,6 @@
 package com.winlator.cmod.ui.settings
 
+import com.winlator.cmod.core.NativeFileIndex
 import com.winlator.cmod.ui.uiStr
 import android.net.Uri
 import android.widget.Toast
@@ -114,8 +115,7 @@ internal class SettingsScreenState(
 
         val soundFontChoices = ArrayList<SettingChoice>()
         soundFontChoices.add(SettingChoice(MidiManager.DEFAULT_SF2_FILE, MidiManager.DEFAULT_SF2_FILE))
-        MidiManager.getSoundFontDir(activity).listFiles()
-            ?.filter { it.isFile }
+        NativeFileIndex.regular(MidiManager.getSoundFontDir(activity))
             ?.sortedWith { left, right -> left.name.compareTo(right.name, ignoreCase = true) }
             ?.forEach { soundFontChoices.add(SettingChoice(it.name, it.name)) }
 

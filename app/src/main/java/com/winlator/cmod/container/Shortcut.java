@@ -7,7 +7,6 @@ import android.util.Log;
 
 import com.winlator.cmod.core.ContainerSessionGate;
 import com.winlator.cmod.core.FileUtils;
-import com.winlator.cmod.core.StringUtils;
 import com.winlator.cmod.xserver.SurfaceFormat;
 
 import org.json.JSONException;
@@ -19,12 +18,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.StandardCopyOption;
-import java.util.ArrayList;
 import java.util.Iterator;
-import java.util.List;
 import java.util.UUID;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 public class Shortcut {
     public final Container container;
@@ -39,9 +34,6 @@ public class Shortcut {
     private String customCoverArtPath;
 
     private static final String COVER_ART_DIR = "app_data/cover_arts/";
-    private static final Pattern INLINE_EXEC_ARGS = Pattern.compile(
-            "(?i)^(?:\"[^\"]+\"|[^\"].*\\.(?:exe|lnk|bat|cmd|msi))(\\s+.+)$");
-
     public Shortcut(Container container, File file) {
         this(container, file, FileUtils.readString(file));
     }
@@ -49,59 +41,29 @@ public class Shortcut {
     Shortcut(Container container, File file, String text) {
         this.container = container;
         this.file = file;
+        this.name = FileUtils.getBasename(file.getPath());
 
-        String execArgs = "";
+        String[] data = NativeShortcut.parse(text);
         Bitmap icon = null;
         File iconFile = null;
-        String wmClass = "";
-
-        File[] iconDirs = {container.getIconsDir(64), container.getIconsDir(48), container.getIconsDir(32), container.getIconsDir(16)};
-        String section = "";
-
-        int index;
-        for (String line : text.split("[\\r\\n]+")) {
-            line = line.trim();
-            if (line.isEmpty() || line.startsWith("#")) continue;
-            if (line.startsWith("[")) {
-                int end = line.indexOf("]");
-                section = end > 0 ? line.substring(1, end) : "";
-            }
-            else {
-                index = line.indexOf("=");
-                if (index == -1) continue;
-                String key = line.substring(0, index);
-                String value = line.substring(index+1);
-
-                if (section.equals("Desktop Entry")) {
-                    if (key.equals("Exec")) execArgs = value;
-                    if (key.equals("Icon")) {
-                        for (File iconDir : iconDirs) {
-                            File potentialIcon = new File(iconDir, value+".png");
-                            if (!potentialIcon.exists()) potentialIcon = new File(iconDir, value+".ico");
-
-                            if (potentialIcon.isFile()){
-                                icon = BitmapFactory.decodeFile(potentialIcon.getPath());
-                                iconFile = potentialIcon;
-                                break;
-                            }
-                        }
-                    }
-                    if (key.equals("StartupWMClass")) wmClass = value;
-                }
-                else if (section.equals("Extra Data")) {
-                    try {
-                        extraData.put(key, value);
-                    }
-                    catch (JSONException e) {}
+        if (!data[1].isEmpty()) {
+            for (int size : new int[]{64, 48, 32, 16}) {
+                File dir = container.getIconsDir(size);
+                File candidate = new File(dir, data[1] + ".png");
+                if (!candidate.exists()) candidate = new File(dir, data[1] + ".ico");
+                if (candidate.isFile()) {
+                    icon = BitmapFactory.decodeFile(candidate.getPath());
+                    iconFile = candidate;
+                    break;
                 }
             }
         }
+        for (int i = 5; i < data.length; i += 2) putExtra(data[i], data[i+1]);
 
         try {
             File externalStorage = Environment.getExternalStorageDirectory();
             File customIconsDir = new File(externalStorage, "Winlator/icons");
-            String baseName = FileUtils.getBasename(file.getPath());
-            File customIcon = new File(customIconsDir, baseName + ".png");
+            File customIcon = new File(customIconsDir, name + ".png");
 
             if (customIcon.exists()) {
                 Bitmap customBitmap = BitmapFactory.decodeFile(customIcon.getAbsolutePath());
@@ -113,33 +75,22 @@ public class Shortcut {
 
             // The icon the user picked themselves (NAME.user.png) is the one shown; iconFile keeps
             // pointing at the extracted icon, which is what gets copied along with the shortcut.
-            File userIcon = new File(customIconsDir, baseName + ".user.png");
+            File userIcon = new File(customIconsDir, name + ".user.png");
             if (userIcon.isFile() && userIcon.length() > 0) {
                 Bitmap userBitmap = BitmapFactory.decodeFile(userIcon.getAbsolutePath());
                 if (userBitmap != null) icon = userBitmap;
             }
         } catch (Exception e) {}
 
-        this.name = FileUtils.getBasename(file.getPath());
-
         this.icon = icon;
         this.iconFile = iconFile;
 
-        int wineCommandEnd = wineCommandEnd(execArgs);
-        this.path = wineCommandEnd != 0 ? StringUtils.unescape(execArgs.substring(wineCommandEnd)) : execArgs;
-
-        this.wmClass = wmClass;
+        this.path = data[0];
+        this.wmClass = data[2];
 
         this.customCoverArtPath = getExtra("customCoverArtPath");
         loadCoverArt();
         Container.checkObsoleteOrMissingProperties(extraData);
-    }
-
-    private static int wineCommandEnd(String command) {
-        if (command.startsWith("wine ")) return 5;
-        int offset = command.indexOf(" wine ");
-        if (offset == -1) offset = command.indexOf("/wine ");
-        return offset == -1 ? 0 : offset + 6;
     }
 
     /** Changes the launch target on disk and in this instance. The caller holds the edit lease. */
@@ -151,31 +102,14 @@ public class Shortcut {
 
         File staged = null;
         try {
-            List<String> lines = Files.readAllLines(file.toPath(), StandardCharsets.UTF_8);
-            int desktop = -1;
-            int exec = -1;
-            for (int i = 0; i < lines.size(); i++) {
-                String line = lines.get(i).trim();
-                if (line.equals("[Desktop Entry]")) desktop = i;
-                else if (desktop >= 0 && line.startsWith("[")) break;
-                else if (desktop >= 0 && line.startsWith("Exec=")) exec = i;
-            }
-            if (desktop == -1) return false;
-
-            String oldCommand = exec < 0 ? "" : lines.get(exec).trim().substring(5);
-            int wineCommandEnd = wineCommandEnd(oldCommand);
-            String prefix = wineCommandEnd == 0 ? "wine " : oldCommand.substring(0, wineCommandEnd);
-            Matcher oldTarget = INLINE_EXEC_ARGS.matcher(oldCommand.substring(wineCommandEnd));
-            String arguments = oldTarget.matches() ? oldTarget.group(1) : "";
-            String encodedPath = "\"" + executable.replace("\\", "\\\\\\\\") + "\"";
-            String entry = "Exec=" + prefix + encodedPath + arguments;
-            if (exec < 0) lines.add(desktop + 1, entry);
-            else lines.set(exec, entry);
-
+            String updated = NativeShortcut.replaceTarget(
+                    new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8), executable);
+            if (updated == null) return false;
+            String newPath = NativeShortcut.parse(updated)[0];
             staged = File.createTempFile("shortcut-exe-", ".tmp", file.getAbsoluteFile().getParentFile());
-            Files.write(staged.toPath(), lines, StandardCharsets.UTF_8);
+            Files.write(staged.toPath(), updated.getBytes(StandardCharsets.UTF_8));
             Files.move(staged.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-            path = StringUtils.unescape(encodedPath + arguments);
+            path = newPath;
             return true;
         } catch (IOException e) {
             Log.w("Shortcut", "Could not update executable", e);
@@ -245,31 +179,20 @@ public class Shortcut {
     public void saveData() {
         if (!file.getName().endsWith(".desktop")) return;
 
-        StringBuilder content = new StringBuilder("[Desktop Entry]\n");
-        String containerId = null;
-        boolean inExtraData = false;
-        for (String line : FileUtils.readLines(file)) {
-            if (line.startsWith("container_id:")) {
-                if (containerId == null) containerId = line;
-            } else if (line.trim().equals("[Extra Data]")) {
-                inExtraData = true;
-            } else if (!inExtraData && !line.trim().equals("[Desktop Entry]") && !line.isEmpty()) {
-                content.append(line).append('\n');
-            }
+        String[] pairs = new String[extraData.length() * 2];
+        Iterator<String> keys = extraData.keys();
+        int i = 0;
+        while (keys.hasNext()) {
+            String key = keys.next();
+            pairs[i++] = key;
+            pairs[i++] = extraData.optString(key);
         }
-        if (extraData.length() > 0) {
-            content.append("\n[Extra Data]\n");
-            Iterator<String> keys = extraData.keys();
-            while (keys.hasNext()) {
-                String key = keys.next();
-                try {
-                    String value = extraData.getString(key);
-                    content.append(key).append('=').append(value).append('\n');
-                } catch (JSONException ignored) {}
-            }
+        try {
+            String text = new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
+            FileUtils.writeString(file, NativeShortcut.save(text, pairs));
+        } catch (IOException e) {
+            Log.w("Shortcut", "Could not save shortcut", e);
         }
-        if (containerId != null) content.append(containerId).append('\n');
-        FileUtils.writeString(file, content.toString());
     }
 
     public void genUUID() {
@@ -362,29 +285,31 @@ public class Shortcut {
         return dst;
     }
 
+    public static final class Metadata {
+        public final String name;
+        public final int containerId;
+
+        public Metadata(File file) {
+            String[] fields = NativeShortcut.parse(FileUtils.readString(file));
+            name = fields[3];
+            int id;
+            try { id = Integer.parseInt(fields[4]); }
+            catch (NumberFormatException missing) { id = 0; }
+            containerId = id;
+        }
+    }
+
+    public boolean exportTo(File destination, int id) throws IOException {
+        String text = new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
+        return FileUtils.writeString(destination, NativeShortcut.relocate(text, id));
+    }
+
     public boolean cloneToContainer(Container newContainer) {
         try {
             // The copy carries the same save profile id, so the game keeps its saves in the other container.
             SaveProfiles.ensureId(this);
             File newShortcutFile = new File(newContainer.getDesktopDir(), this.file.getName());
-            ArrayList<String> lines = FileUtils.readLines(this.file);
-            StringBuilder updatedContent = new StringBuilder();
-            boolean containerIdFound = false;
-
-            for (String line : lines) {
-                if (line.startsWith("container_id:")) {
-                    updatedContent.append("container_id:").append(newContainer.id).append("\n");
-                    containerIdFound = true;
-                } else {
-                    updatedContent.append(line).append("\n");
-                }
-            }
-
-            if (!containerIdFound) {
-                updatedContent.append("container_id:").append(newContainer.id).append("\n");
-            }
-
-            FileUtils.writeString(newShortcutFile, updatedContent.toString());
+            if (!exportTo(newShortcutFile, newContainer.id)) return false;
 
             if (this.iconFile != null && this.iconFile.isFile()) {
                 File newIconFile = new File(newContainer.getIconsDir(64), this.iconFile.getName());
@@ -398,23 +323,9 @@ public class Shortcut {
         }
     }
 
-    public String getExecutable() {
-        String exe = "";
-        try {
-            List<String> lines = Files.readAllLines(file.toPath());
-            for (String line : lines) {
-                if (line.startsWith("Exec")) {
-                    exe = line.substring(line.lastIndexOf("\\") + 1, line.length()).replaceAll("\\s+$", "");
-                    break;
-                }
-            }
-        }
-        catch (IOException e) {
-            throw new RuntimeException(e);
-        }
-
-        return exe;
-    }
+    public String getExecutable() { return NativeShortcut.filename(path); }
+    public String getTargetPath() { return NativeShortcut.target(path); }
+    public String launchArguments() { return NativeShortcut.launch(path, getExtra("execArgs")); }
 
     /** Pixel order of the X server's buffers for this shortcut (the container's when it has none). */
     public SurfaceFormat getSurfaceFormat() {

@@ -20,8 +20,6 @@ import com.winlator.cmod.R;
 import java.io.File;
 import java.io.FileNotFoundException;
 import java.io.IOException;
-import java.util.Collections;
-import java.util.LinkedList;
 import java.util.Objects;
 
 public class WinlatorFilesProvider extends DocumentsProvider {
@@ -137,7 +135,8 @@ public class WinlatorFilesProvider extends DocumentsProvider {
     public Cursor queryChildDocuments(String parentDocumentId, String[] projection, String sortOrder) throws FileNotFoundException {
         final MatrixCursor result = new MatrixCursor(projection != null ? projection : DEFAULT_DOCUMENT_PROJECTION);
         final File parent = getFileForDocId(parentDocumentId);
-        for (File file : parent.listFiles()) {
+        File[] entries = NativeFileIndex.entries(parent);
+        if (entries != null) for (File file : entries) {
             includeFile(result, null, file);
         }
         return result;
@@ -204,27 +203,12 @@ public class WinlatorFilesProvider extends DocumentsProvider {
         final MatrixCursor result = new MatrixCursor(projection != null ? projection : DEFAULT_DOCUMENT_PROJECTION);
         final File parent = getFileForDocId(rootId);
 
-        final LinkedList<File> pending = new LinkedList<>();
-        pending.add(parent);
-
-        final int MAX_SEARCH_RESULTS = 50;
-        while (!pending.isEmpty() && result.getCount() < MAX_SEARCH_RESULTS) {
-            final File file = pending.removeFirst();
-            boolean isInsideHome;
-            try {
-                isInsideHome = file.getCanonicalPath().startsWith(BASE_DIR.getAbsolutePath());
-            } catch (IOException e) {
-                isInsideHome = true;
-            }
-            if (isInsideHome) {
-                if (file.isDirectory()) {
-                    Collections.addAll(pending, file.listFiles());
-                } else {
-                    if (file.getName().toLowerCase().contains(query)) {
-                        includeFile(result, null, file);
-                    }
-                }
-            }
+        try {
+            File root = parent.getCanonicalFile();
+            if (!root.toPath().startsWith(BASE_DIR.getCanonicalFile().toPath())) return result;
+            for (File file : NativeFileIndex.documents(root, query)) includeFile(result, null, file);
+        } catch (IOException unavailable) {
+            throw new FileNotFoundException(unavailable.getMessage());
         }
 
         return result;

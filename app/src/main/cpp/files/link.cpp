@@ -1,4 +1,4 @@
-#include "windows_binary.h"
+#include "windows_text.h"
 
 namespace winlite::files::link {
 using namespace binary;
@@ -68,7 +68,7 @@ string infoPath(string_view info) {
     }
     return result;
 }
-string parse(string_view data) {
+std::pair<string,string> parse(string_view data) {
     check(dword(data,0)==76 && slice(data,4,16)==clsid,"Invalid Shell Link");
     auto flags=dword(data,20);
     data=data.substr(76);
@@ -92,8 +92,7 @@ string parse(string_view data) {
         data.remove_prefix(2+raw.size());
     }
     check(!target.empty(),"Missing shortcut target");
-    append16(target,0);
-    return target+args;
+    return {std::move(target),std::move(args)};
 }
 string build(string target,const string& args,const string& icon,int index,int size,int show) {
     check(!target.empty(),"Missing target");
@@ -182,8 +181,8 @@ string build(string target,const string& args,const string& icon,int index,int s
 }
 }
 using namespace winlite::files;
-extern "C" JNIEXPORT jbyteArray JNICALL
-Java_com_winlator_cmod_core_MSLink_readLink(JNIEnv* e,jclass,jbyteArray file) {
+extern "C" JNIEXPORT jobjectArray JNICALL
+Java_com_winlator_cmod_core_NativeWindows_readLink(JNIEnv* e,jclass,jbyteArray file) {
     try {
         struct stat st{};
         auto fd=regular(AT_FDCWD,path(e,file).c_str(),st);
@@ -191,16 +190,19 @@ Java_com_winlator_cmod_core_MSLink_readLink(JNIEnv* e,jclass,jbyteArray file) {
         string data(st.st_size,0);
         exact(fd.Get(),data.data(),data.size());
         verify(fd.Get(),st);
-        return array(e,link::parse(data));
+        auto [target,args]=link::parse(data);
+        return strings(e,{wideText(target),wideText(args)});
     } catch (const std::exception& ex) { fail(e,ex.what()); return nullptr; }
 }
 extern "C" JNIEXPORT void JNICALL
-Java_com_winlator_cmod_core_MSLink_writeLink(JNIEnv* e,jclass,jbyteArray file,jbyteArray target,
-        jbyteArray args,jbyteArray icon,jint index,jint size,jint show) {
+Java_com_winlator_cmod_core_NativeWindows_writeLink(JNIEnv* e,jclass,jbyteArray file,jstring target,
+        jstring args,jstring icon,jint index,jint size,jint show) {
     try {
-        auto field=[&](jbyteArray value) {
-            check(value && e->GetArrayLength(value)<=131070,"Invalid shortcut field");
-            return link::decode(bytes(e,value),true,false);
+        auto field=[&](jstring value) {
+            check(!value || e->GetStringLength(value)<=65535,"Shortcut string too long");
+            auto data=text(e,value);
+            for (auto ch:data) check(ch && ch!='\r' && ch!='\n',"Invalid shortcut string");
+            return littleEndian(data);
         };
         auto data=link::build(field(target),field(args),field(icon),index,size,show);
         binary::save(path(e,file),[&](int fd){ writeAll(fd,data.data(),data.size()); });

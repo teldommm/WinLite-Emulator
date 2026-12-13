@@ -2,6 +2,8 @@
 
 package com.winlator.cmod.ui.shortcut
 
+import com.winlator.cmod.core.NativeWindows
+import com.winlator.cmod.core.NativeFileIndex
 import com.winlator.cmod.ui.theme.accentSliderColors
 import com.winlator.cmod.ui.uiStr
 import com.winlator.cmod.ui.displayModeLabels
@@ -211,9 +213,7 @@ private class ShortcutEditorStateV2(val shortcut: Shortcut) {
     val arm64 = container.getWineVersion().contains("arm64ec", true)
 
     var name by mutableStateOf(com.winlator.cmod.steam.SteamGames.displayName(shortcut))
-    var executablePath by mutableStateOf(shortcut.path.let { command ->
-        if (command.startsWith('"')) command.substring(1).substringBefore('"') else command
-    })
+    var executablePath by mutableStateOf(shortcut.targetPath)
     val canChangeExecutable = shortcut.getExtra("steamAppId").toIntOrNull() == null
     var companionExecutable by mutableStateOf(shortcut.getExtra(ShortcutCompanionProgram.EXTRA_PATH))
         private set
@@ -659,7 +659,7 @@ internal fun ShortcutEditorV2(
                 val path = runCatching {
                     val root = driveC.canonicalFile.toPath()
                     val target = file.canonicalFile.toPath()
-                    if (target.startsWith(root)) "C:\\" + root.relativize(target).toString().replace('/', '\\')
+                    if (target.startsWith(root)) "C:\\" + NativeWindows.dos(root.relativize(target).toString())
                     else file.absolutePath
                 }.getOrNull()
                 if (path == null || (companion && path.any { it in "\"<>|?*" || it.isISOControl() }) ||
@@ -1426,7 +1426,7 @@ private fun ExecArgumentsEditorV2(value: String, onChanged: (String) -> Unit) {
 
 private fun loadShortcutSoundFontsV2(context: Context): List<String> {
     val result = linkedSetOf(uiStr(R.string.disabled), MidiManager.DEFAULT_SF2_FILE)
-    MidiManager.getSoundFontDir(context).listFiles()?.filter { it.isFile }?.sortedBy { it.name.lowercase() }?.forEach { result.add(it.name) }
+    NativeFileIndex.regular(MidiManager.getSoundFontDir(context))?.sortedBy { it.name.lowercase() }?.forEach { result.add(it.name) }
     return result.toList()
 }
 

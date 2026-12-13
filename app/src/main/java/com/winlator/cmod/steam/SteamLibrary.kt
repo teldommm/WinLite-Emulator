@@ -1,5 +1,7 @@
 package com.winlator.cmod.steam
 
+import com.winlator.cmod.core.NativeLibraryIndex
+import com.winlator.cmod.core.FileUtils
 import android.content.Context
 import android.content.Intent
 import com.bumptech.glide.Glide
@@ -23,13 +25,10 @@ object SteamLibrary {
         val owned = (0 until (apps?.length() ?: 0)).mapNotNull { index ->
             apps?.optJSONObject(index)?.takeIf { it.optInt("id") > 0 }
         }
-        val records = File(context.filesDir, "steam-library").listFiles().orEmpty().filter {
-            it.isFile && it.extension == "json" && it.nameWithoutExtension.toIntOrNull() != null
-        }
-        val installed = records.associate { file ->
-            val id = file.nameWithoutExtension.toInt()
-            val common = runCatching { JSONObject(file.readText()).optJSONObject("common") }.getOrNull()
-            id to JSONObject().put("id", id)
+        val installed = linkedMapOf<Int, JSONObject>()
+        NativeLibraryIndex.installed(context.filesDir, false) { id, data ->
+            val common = runCatching { JSONObject(data).optJSONObject("common") }.getOrNull()
+            installed[id] = JSONObject().put("id", id)
                 .put("type", common?.optString("type").orEmpty().ifBlank { "game" })
                 .put("name", common?.optString("name").orEmpty().ifBlank { "Steam game" })
         }
@@ -63,7 +62,7 @@ object SteamLibrary {
                 val request = Glide.with(app).downloadOnly().load("https://shared.steamstatic.com/store_item_assets/steam/apps/$id/$image").submit()
                 try {
                     val file = request.get(25, java.util.concurrent.TimeUnit.SECONDS)
-                    target.parentFile?.mkdirs(); file.copyTo(target, true)
+                    target.parentFile?.mkdirs(); check(FileUtils.copy(file, target)) { "Cannot save Steam artwork" }
                     main.removeCallbacks(invalidateArtwork); main.postDelayed(invalidateArtwork, 500)
                 } finally { Glide.with(app).clear(request) }
             } catch (_: Exception) { requested.remove("$id-$type") }

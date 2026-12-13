@@ -94,3 +94,43 @@ extern "C" JNIEXPORT jlong JNICALL INPUT(mouseFrame)(JNIEnv*,jclass,jlong handle
     auto mouse = mice.get(handle);
     return mouse ? mouse->frame(now,speed) : StickMouse::Idle;
 }
+
+#include "touch_router.h"
+static winlite::NativeHandles<TouchRouter, winlite::Resource::Touch> routers;
+extern "C" JNIEXPORT jlong JNICALL INPUT(openTouch)(JNIEnv*,jclass) {
+    try { return routers.create(); } catch (...) { return 0; }
+}
+extern "C" JNIEXPORT void JNICALL INPUT(closeTouch)(JNIEnv*,jclass,jlong id) {
+    routers.take(id);
+}
+extern "C" JNIEXPORT jboolean JNICALL INPUT(routeTouch)(JNIEnv* e,jclass,jlong id,jint action,
+        jfloatArray layout,jint n,jfloatArray points,jint count,jintArray output,jint width,jint height) {
+    auto router=routers.get(id);
+    if (!router || n<0 || n>INT32_MAX/TouchRouter::Fields || count<1 || count>32 ||
+        action<0 || action>2 || (action!=TouchRouter::Move && count!=1) ||
+        !points || !output || e->GetArrayLength(points)<3*count || e->GetArrayLength(output)<1+n+3*count)
+        return false;
+    float input[3*32];
+    e->GetFloatArrayRegion(points,0,3*count,input);
+    if (e->ExceptionCheck()) return false;
+    uint32_t seen=0;
+    for (int i=0;i<count;++i) {
+        float p=input[i*3];
+        if (!(p>=0 && p<32) || (seen & (1u<<int(p)))) return false;
+        seen|=1u<<int(p);
+    }
+    try {
+        if (layout) {
+            if (e->GetArrayLength(layout)<n*TouchRouter::Fields) return false;
+            auto data=e->GetFloatArrayElements(layout,nullptr);
+            if (!data) return false;
+            try { router->layout(data,n); }
+            catch (...) { e->ReleaseFloatArrayElements(layout,data,JNI_ABORT); throw; }
+            e->ReleaseFloatArrayElements(layout,data,JNI_ABORT);
+        }
+        if (router->size()!=n) return false;
+        router->route(action,input,count,width,height);
+        e->SetIntArrayRegion(output,0,jsize(router->result.size()),router->result.data());
+        return !e->ExceptionCheck();
+    } catch (const std::exception&) { return false; }
+}

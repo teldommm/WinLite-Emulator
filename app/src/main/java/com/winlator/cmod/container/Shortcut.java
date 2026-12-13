@@ -43,6 +43,10 @@ public class Shortcut {
             "(?i)^(?:\"[^\"]+\"|[^\"].*\\.(?:exe|lnk|bat|cmd|msi))(\\s+.+)$");
 
     public Shortcut(Container container, File file) {
+        this(container, file, FileUtils.readString(file));
+    }
+
+    Shortcut(Container container, File file, String text) {
         this.container = container;
         this.file = file;
 
@@ -55,11 +59,12 @@ public class Shortcut {
         String section = "";
 
         int index;
-        for (String line : FileUtils.readLines(file)) {
+        for (String line : text.split("[\\r\\n]+")) {
             line = line.trim();
             if (line.isEmpty() || line.startsWith("#")) continue;
             if (line.startsWith("[")) {
-                section = line.substring(1, line.indexOf("]"));
+                int end = line.indexOf("]");
+                section = end > 0 ? line.substring(1, end) : "";
             }
             else {
                 index = line.indexOf("=");

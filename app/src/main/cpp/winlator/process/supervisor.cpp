@@ -1,4 +1,5 @@
 #include "process_runtime.h"
+#include "pipeline_cache.h"
 #include "proc_reader.h"
 #include "files/io.h"
 #include <chrono>
@@ -203,7 +204,15 @@ extern "C" JNIEXPORT jint JNICALL SUPERVISOR(start)(
         std::list<Child> staged;
         auto& child = staged.emplace_back(ticket);
         string token = session ? path(e, session) : "";
-        pid_t pid = launch(child, bytes(e, args), bytes(e, vars), cwd ? path(e, cwd) : "", debug);
+        auto directory = cwd ? path(e, cwd) : string{};
+        auto environment = bytes(e, vars);
+        string cache;
+        if (session) {
+            // Cache housekeeping must not prevent a guest from launching.
+            try { cache = pipeline::prepare(directory, environment); }
+            catch (const std::exception&) { cache.clear(); }
+        }
+        pid_t pid = launch(child, bytes(e, args), std::move(environment), directory, debug);
         {
             std::lock_guard lock(guard);
             incoming.splice(incoming.end(), staged);
@@ -212,7 +221,7 @@ extern "C" JNIEXPORT jint JNICALL SUPERVISOR(start)(
                 while (write(wake.Get(), &one, sizeof(one)) < 0 && errno == EINTR) {}
             }
             if (session) {
-                processRuntime().begin(std::move(token));
+                processRuntime().begin(std::move(token), std::move(cache));
                 proc::File root(AT_FDCWD, "/proc", O_DIRECTORY);
                 if (root.fd >= 0) processRuntime().attach(root.fd, pid);
             }

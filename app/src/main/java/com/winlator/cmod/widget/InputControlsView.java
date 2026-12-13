@@ -232,7 +232,7 @@ public class InputControlsView extends View {
 
 
     public void setEditMode(boolean editMode) {
-        if (editMode && !this.editMode) releaseTouchThroughButtons();
+        if (editMode && !this.editMode) releaseStaleElements();
         this.editMode = editMode;
         if (editMode) {
             canvasColors = EditorCanvasColors.resolve(getContext());
@@ -640,7 +640,7 @@ public class InputControlsView extends View {
     }
 
     public synchronized void setProfile(ControlsProfile profile) {
-        if (profile != this.profile) releaseTouchThroughButtons();
+        if (profile != this.profile) releaseStaleElements();
         ControlElement previousSelection = selectedElement;
         if (editMode) {
             // Switching profiles inside the editor: land any glide on the old profile first,
@@ -713,7 +713,9 @@ public class InputControlsView extends View {
 
     @Override
     protected void onDetachedFromWindow() {
-        releaseTouchThroughButtons();
+        releaseStaleElements();
+        if (touchRouter != 0) NativeInput.closeTouch(touchRouter);
+        touchRouter = 0;
         stopMouseMoveThread();
         autoHideHandler.removeCallbacks(concealRunnable);
         super.onDetachedFromWindow();
@@ -979,6 +981,52 @@ public class InputControlsView extends View {
     // and calls processExternalControllerMotion() (this used to depend on the view having focus,
     // and the per-event logging ran for every mouse and stick event).
 
+    private static final int PRESS = 0, MOVE = 1, RELEASE = 2, FIELDS = 7;
+    private long touchRouter;
+    private int layoutCount = -1, layoutWidth, layoutHeight;
+    private float[] touchLayout = new float[FIELDS];
+    private final float[] touchPoints = new float[32 * 3];
+    private static final int ROUTE_HEADER = 1 + 32 * 3;
+    private int[] touchRoutes = new int[ROUTE_HEADER];
+
+    private boolean routeTouch(MotionEvent event, int action) {
+        int count = action == MOVE ? event.getPointerCount() : 1;
+        if (count > 32) return false;
+        for (int i = 0; i < count; ++i) {
+            int index = action == MOVE ? i : event.getActionIndex();
+            touchPoints[3*i] = event.getPointerId(index);
+            touchPoints[3*i+1] = event.getX(index);
+            touchPoints[3*i+2] = event.getY(index);
+        }
+        if (touchRouter == 0) touchRouter = NativeInput.openTouch();
+        if (touchRouter == 0) return false;
+        int n = profile.getElements().size();
+        int width = getWidth(), height = getHeight();
+        boolean refresh = action == PRESS || layoutCount != n || width != layoutWidth || height != layoutHeight;
+        if (refresh) {
+            if (touchLayout.length < n * FIELDS) touchLayout = new float[n * FIELDS];
+            if (touchRoutes.length < n + ROUTE_HEADER) touchRoutes = new int[n + ROUTE_HEADER];
+            for (int i = 0; i < n; ++i) {
+                ControlElement element = profile.getElements().get(i);
+                Rect box = element.getBoundingBox();
+                int at = i * FIELDS;
+                touchLayout[at] = box.left;
+                touchLayout[at+1] = box.top;
+                touchLayout[at+2] = box.right;
+                touchLayout[at+3] = box.bottom;
+                touchLayout[at+4] = element.isDynamicStick() ? element.getZoneScale() : 0;
+                touchLayout[at+5] = element.isSwipeEnabled() ? 1 : 0;
+                touchLayout[at+6] = element.getCurrentPointerId();
+            }
+            layoutCount = n;
+            layoutWidth = width;
+            layoutHeight = height;
+        }
+        return NativeInput.routeTouch(touchRouter, action, refresh ? touchLayout : null, n,
+                touchPoints, count, touchRoutes, snappingSize > 0 ? getMaxWidth() : width,
+                snappingSize > 0 ? getMaxHeight() : height);
+    }
+
     @Override
     public boolean onTouchEvent(MotionEvent event) {
         UnbufferedInput.onTouchEvent(this, event);
@@ -1005,82 +1053,75 @@ public class InputControlsView extends View {
             // the first finger) would be ignored by the trackpad from then on.
             if (actionMasked == MotionEvent.ACTION_DOWN) releaseStaleElements();
 
+            if (actionMasked == MotionEvent.ACTION_CANCEL) {
+                releaseStaleElements();
+                forwardToTouchpad(event);
+                return true;
+            }
+            int action;
             switch (actionMasked) {
                 case MotionEvent.ACTION_DOWN:
-                case MotionEvent.ACTION_POINTER_DOWN: {
-                    float x = event.getX(actionIndex);
-                    float y = event.getY(actionIndex);
-
-                    boolean hapticPlayed = false;
-                    boolean touchThrough = false;
-                    boolean relativeMouseButton = false;
-                    for (ControlElement element : profile.getElements()) {
-                        if (element.handleTouchDown(pointerId, x, y)) {
-                            handled = true;
-                            touchThrough |= element.isTouchThroughEnabled();
-                            relativeMouseButton |= element.getType() == ControlElement.Type.BUTTON && element.isMouseMoveMode();
-                            // One pulse per touch even if overlapping elements both took it.
-                            // D-pads report their own (per direction) from ControlElement.
-                            if (!hapticPlayed) {
-                                int kind = element.getTouchDownHaptic();
-                                if (kind != TouchHaptics.NONE) {
-                                    playTouchHaptic(kind);
-                                    hapticPlayed = true;
-                                }
-                            }
-                        }
-                    }
-                    // Second pass: only a touch nobody took by their own bounds may spawn a
-                    // dynamic stick from its zone — buttons inside a zone keep priority.
-                    if (!handled) {
-                        for (ControlElement element : profile.getElements()) {
-                            if (element.handleDynamicZoneTouchDown(pointerId, x, y)) {
-                                handled = true;
-                                // No haptic: sticks are silent by design.
-                                break;
-                            }
-                        }
-                    }
-                    if (touchThrough && !relativeMouseButton && touchpadView != null
-                            && !event.isFromSource(InputDevice.SOURCE_MOUSE)) {
-                        touchpadView.beginButtonCameraDrag(pointerId, x, y);
-                    }
-                    if (!handled) forwardToTouchpad(event);
-                    else syncCapturedPointers();
-                    break;
-                }
-                case MotionEvent.ACTION_MOVE: {
-                    // The touchpad gets the whole event at most once (it used to receive it once
-                    // per unhandled pointer, so e.g. a two-finger scroll was processed twice).
-                    boolean anyUnhandled = false;
-                    for (byte i = 0, count = (byte)event.getPointerCount(); i < count; i++) {
-                        float x = event.getX(i);
-                        float y = event.getY(i);
-                        int pid = event.getPointerId(i);
-
-                        boolean pointerHandled = trySwipe(pid, x, y);
-                        for (ControlElement element : profile.getElements()) {
-                            if (element.handleTouchMove(pid, x, y)) pointerHandled = true;
-                        }
-                        if (touchpadView != null && touchpadView.moveButtonCameraDrag(pid, x, y)) pointerHandled = true;
-                        if (!pointerHandled) anyUnhandled = true;
-                    }
-                    if (anyUnhandled) forwardToTouchpad(event);
-                    break;
-                }
-                case MotionEvent.ACTION_CANCEL:
-                    // Cancel ends the gesture for every pointer, not just the one at actionIndex.
-                    releaseStaleElements();
-                    forwardToTouchpad(event);
-                    break;
+                case MotionEvent.ACTION_POINTER_DOWN: action = PRESS; break;
+                case MotionEvent.ACTION_MOVE: action = MOVE; break;
                 case MotionEvent.ACTION_UP:
-                case MotionEvent.ACTION_POINTER_UP:
-                    if (touchpadView != null) touchpadView.endButtonCameraDrag(pointerId);
-                    for (ControlElement element : profile.getElements()) if (element.handleTouchUp(pointerId)) handled = true;
-                    if (!handled) forwardToTouchpad(event);
-                    else syncCapturedPointers();
-                    break;
+                case MotionEvent.ACTION_POINTER_UP: action = RELEASE; break;
+                default: return true;
             }
+            if (!routeTouch(event, action)) {
+                releaseStaleElements();
+                forwardToTouchpad(event);
+                return true;
+            }
+            if (touchpadView != null) touchpadView.setIgnoredPointerMask(touchRoutes[0]);
+            if (action == PRESS) {
+                float x = touchPoints[1], y = touchPoints[2];
+                boolean hapticPlayed = false, touchThrough = false, relativeMouseButton = false;
+                for (int i = 0; i < touchRoutes[3]; ++i) {
+                    int index = touchRoutes[4+i];
+                    ControlElement element = profile.getElements().get(index);
+                    if (index == touchRoutes[2]) {
+                        handled |= element.pressDynamicStick(pointerId, x, y);
+                        continue;
+                    }
+                    if (!element.handleTouchDown(pointerId, x, y)) continue;
+                    handled = true;
+                    touchThrough |= element.isTouchThroughEnabled();
+                    relativeMouseButton |= element.getType() == ControlElement.Type.BUTTON && element.isMouseMoveMode();
+                    if (!hapticPlayed && element.getTouchDownHaptic() != TouchHaptics.NONE) {
+                        playTouchHaptic(element.getTouchDownHaptic());
+                        hapticPlayed = true;
+                    }
+                }
+                if (touchThrough && !relativeMouseButton && touchpadView != null
+                        && !event.isFromSource(InputDevice.SOURCE_MOUSE)) {
+                    touchpadView.beginButtonCameraDrag(pointerId, x, y);
+                }
+            } else if (action == MOVE) {
+                boolean anyUnhandled = false;
+                int at = 1;
+                for (int i = 0; i < event.getPointerCount(); ++i) {
+                    int id = (int)touchPoints[3*i];
+                    float x = touchPoints[3*i+1], y = touchPoints[3*i+2];
+                    int release = touchRoutes[at++], press = touchRoutes[at++], count = touchRoutes[at++];
+                    boolean taken = release >= 0;
+                    if (taken) {
+                        profile.getElements().get(release).handleTouchUp(id);
+                        ControlElement target = profile.getElements().get(press);
+                        if (target.handleTouchDown(id, x, y)) playTouchHaptic(target.getTouchDownHaptic());
+                    }
+                    for (int k = 0; k < count; ++k)
+                        taken |= profile.getElements().get(touchRoutes[at++]).handleTouchMove(id, x, y);
+                    if (touchpadView != null) taken |= touchpadView.moveButtonCameraDrag(id, x, y);
+                    anyUnhandled |= !taken;
+                }
+                if (anyUnhandled && touchpadView != null) touchpadView.onTouchEvent(event);
+                return true;
+            } else {
+                if (touchpadView != null) touchpadView.endButtonCameraDrag(pointerId);
+                for (int i = 0; i < touchRoutes[3]; ++i)
+                    handled |= profile.getElements().get(touchRoutes[4+i]).handleTouchUp(pointerId);
+            }
+            if (!handled) forwardToTouchpad(event);
         }
         return true;
     }
@@ -1157,11 +1198,7 @@ public class InputControlsView extends View {
     }
 
     private boolean isAnyElementHeld() {
-        if (profile == null) return false;
-        for (ControlElement element : profile.getElements()) {
-            if (element.getCurrentPointerId() != -1) return true;
-        }
-        return false;
+        return layoutCount >= 0 && touchRoutes[0] != 0;
     }
 
     private void runOnUi(Runnable action) {
@@ -1415,36 +1452,6 @@ public class InputControlsView extends View {
         }
         return cached;
     }
-    // A finger holding a swipe-enabled control that has slid off it onto another swipe-enabled,
-    // currently free control: release the first and press the second, without lifting. Both
-    // ends must have Swipeable on (off by default), so existing layouts behave exactly as before.
-    // Tells the touchpad which pointers are held by on-screen controls, so those fingers never
-    // count as trackpad/touchscreen fingers (e.g. a finger on a stick becoming "the" touch).
-    private final java.util.HashSet<Integer> capturedPointerIds = new java.util.HashSet<>();
-
-    private void syncCapturedPointers() {
-        if (touchpadView == null) return;
-        capturedPointerIds.clear();
-        if (profile != null) {
-            for (ControlElement element : profile.getElements()) {
-                int id = element.getCurrentPointerId();
-                if (id != -1) capturedPointerIds.add(id);
-            }
-        }
-        touchpadView.setPointerIdsToIgnore(capturedPointerIds);
-    }
-
-    private void releaseTouchThroughButtons() {
-        if (touchpadView != null) touchpadView.clearButtonCameraDrags();
-        if (profile == null) return;
-        for (ControlElement element : profile.getElements()) {
-            if (element.isTouchThroughEnabled() && element.isCapturingAnyPointer()) {
-                element.handleTouchUp(element.getCurrentPointerId());
-            }
-        }
-        syncCapturedPointers();
-    }
-
     public void releaseForPause() {
         if (touchpadView != null) touchpadView.resetInputState();
         releaseStaleElements();
@@ -1458,40 +1465,21 @@ public class InputControlsView extends View {
     }
 
     private void releaseStaleElements() {
-        if (touchpadView != null) touchpadView.clearButtonCameraDrags();
+        layoutCount = -1;
+        if (touchpadView != null) {
+            touchpadView.setIgnoredPointerMask(0);
+            touchpadView.clearButtonCameraDrags();
+        }
         if (profile == null) return;
         for (ControlElement element : profile.getElements()) {
             int id = element.getCurrentPointerId();
             if (id != -1) element.handleTouchUp(id);
         }
-        syncCapturedPointers();
     }
 
     private void forwardToTouchpad(MotionEvent event) {
         if (touchpadView == null) return;
-        syncCapturedPointers();
         touchpadView.onTouchEvent(event);
-    }
-
-    private boolean trySwipe(int pointerId, float x, float y) {
-        ControlElement source = null;
-        for (ControlElement element : profile.getElements()) {
-            if (element.isCapturing(pointerId)) {
-                source = element;
-                break;
-            }
-        }
-        if (source == null || !source.isSwipeEnabled() || source.containsPoint(x, y)) return false;
-
-        for (ControlElement target : profile.getElements()) {
-            if (target == source || !target.isSwipeEnabled() || target.isCapturingAnyPointer() || !target.containsPoint(x, y)) continue;
-            source.handleTouchUp(pointerId);
-            if (target.handleTouchDown(pointerId, x, y)) {
-                playTouchHaptic(target.getTouchDownHaptic());
-            }
-            return true;
-        }
-        return false;
     }
 
     // Called by the touch code here and by ControlElement (D-pad direction changes). No-op in

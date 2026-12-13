@@ -10,7 +10,7 @@
 namespace winlite {
 // Separate tags also distinguish IDs created in different shared libraries.
 enum class Resource : uint8_t {
-    Display = 1, SysV, Guest, Input, Mouse, Wine, Midi, Registry, Slots, Writer
+    Display = 1, SysV, Guest, Input, Mouse, Wine, Midi, Registry, Slots, Writer, Touch
 };
 
 // One table per resource. Java still serializes operations on mutable objects.

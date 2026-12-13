@@ -1,12 +1,13 @@
 package com.winlator.cmod.steam
 
+import com.winlator.cmod.core.NativeLibraryIndex
+import com.winlator.cmod.core.FileUtils
 import android.content.Context
 import androidx.compose.runtime.mutableIntStateOf
 import com.winlator.cmod.container.ContainerManager
 import com.winlator.cmod.container.Shortcut
 import org.json.JSONObject
 import java.io.File
-import java.nio.file.Files
 
 object SteamGames {
     private val revision = mutableIntStateOf(0)
@@ -20,7 +21,6 @@ object SteamGames {
     }.getOrDefault(title)
     private data class CachedShortcut(val shortcut: Shortcut, val modified: Long, val length: Long, val containerModified: Long)
     private val shortcutCache = mutableMapOf<String, CachedShortcut>()
-    private val shortcutLocations = mutableMapOf<String, Pair<Int, File>>()
     @Synchronized fun changed() { shortcutCache.clear(); revision.intValue++ }
     fun info(context: Context, id: Int) = JSONObject(File(context.filesDir, "steam-library/$id.json").readText())
     fun directory(context: Context, id: Int): File = SteamStorage.directory(context, info(context, id))
@@ -35,17 +35,12 @@ object SteamGames {
         }
         val containers = ContainerManager(context).containers.sortedBy { if (it.id == preferred) 0 else 1 }
         for (container in containers) {
-            val known = shortcutLocations[key]?.takeIf { it.first == container.id && it.second.isFile }?.second
-            val candidates = if (known != null) listOf(known) else container.desktopDir.listFiles().orEmpty().filter { it.extension == "desktop" }
-            val match = candidates.firstOrNull { file ->
-                runCatching { file.useLines { lines -> lines.any { it.trim() == "steamAppId=$id" } } }.getOrDefault(false)
-            } ?: continue
+            val match = NativeLibraryIndex.steamShortcut(container.desktopDir, id) ?: continue
             val shortcut = Shortcut(container, match)
-            shortcutLocations[key] = container.id to match
             shortcutCache[key] = CachedShortcut(shortcut, match.lastModified(), match.length(), container.configFile.lastModified())
             return shortcut
         }
-        shortcutCache.remove(key); shortcutLocations.remove(key)
+        shortcutCache.remove(key)
         return null
     }
     fun configured(context: Context, id: Int) = shortcut(context, id)?.getExtra("steamConfigured") == "1"
@@ -68,15 +63,12 @@ object SteamGames {
                 locked.add(container.id)
             }
             val dir = directory(context, id)
-            val shared = File(context.filesDir, "steam-library").listFiles().orEmpty().any { file ->
-                val otherId = file.nameWithoutExtension.toIntOrNull()
-                otherId != null && otherId != id && file.extension == "json" && runCatching { directory(context, otherId) == dir }.getOrDefault(false)
-            }
+            val shared = SteamStorage.inUse(context, dir, id)
             check(!shared) { "Another installed Steam game shares this directory; uninstall the shared installation manually" }
             val root = SteamStorage.installationRoot(context, info(context, id)).toPath()
             check(dir.toPath().startsWith(root) && dir.toPath() != root) { "Invalid Steam installation directory" }
-            if (dir.exists()) Files.walk(dir.toPath()).use { paths -> paths.sorted(Comparator.reverseOrder()).forEach { Files.delete(it) } }
-            check(File(context.filesDir, "steam-library/$id.json").delete()) { "Could not remove Steam installation record" }
+            if (dir.exists()) check(FileUtils.delete(dir)) { "Could not remove Steam installation" }
+            check(FileUtils.delete(File(context.filesDir, "steam-library/$id.json"))) { "Could not remove Steam installation record" }
             context.getSharedPreferences("steam-settings", 0).edit().remove("pending-root-$id").apply()
             shortcuts.forEach { check(it.deleteFileAndPipelineCache()) { "Could not remove game shortcut" } }
         } finally { locked.forEach { com.winlator.cmod.core.ContainerSessionGate.edited(it) } }

@@ -1,42 +1,10 @@
-#include "file_access.h"
+#include "file_entry.h"
 #include <algorithm>
 #include <dirent.h>
 #include <memory>
 
 namespace winlite::files {
 namespace {
-struct Entry {
-    Fd parent;
-    string name;
-    // Open ancestors for traversal only. Android can grant search without listing.
-    Entry(const string& full,bool create=false,const struct stat* exclude=nullptr) {
-        check(full.starts_with('/') && full!="/","Expected a non-root path");
-        parent.Reset(open("/",O_PATH|O_DIRECTORY|O_CLOEXEC));
-        check(bool(parent),"Cannot open root");
-        for (size_t pos=1;;) {
-            auto end=full.find('/',pos);
-            name=full.substr(pos,end-pos);
-            check(!name.empty() && name!=".." && name!=".","Invalid path component");
-            if (end==string::npos) break;
-            auto descend=[&] {
-                return openat(parent.Get(),name.c_str(),O_PATH|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW);
-            };
-            int child=descend();
-            if (child<0 && errno==ENOENT && create) {
-                check(!mkdirat(parent.Get(),name.c_str(),0771) || errno==EEXIST,"Cannot create parent");
-                child=descend();
-            }
-            check(child>=0,"Cannot open parent");
-            parent.Reset(child);
-            if (exclude) {
-                struct stat st{};
-                check(!fstat(child,&st) && (st.st_dev!=exclude->st_dev || st.st_ino!=exclude->st_ino),
-                      "Destination inside source");
-            }
-            pos=end+1;
-        }
-    }
-};
 struct stat inspect(int dir,const char* name) {
     struct stat st{};
     check(!fstatat(dir,name,&st,AT_SYMLINK_NOFOLLOW),"Cannot inspect file");
@@ -74,6 +42,8 @@ struct Copy {
     jmethodID report;
     int64_t done = 0, last = 0;
     unsigned entries = 0;
+    bool newerOnly = false;
+    bool moving = false;
 
     void tick(bool force = false) {
         if (!report || (!force && done - last < 1048576)) return;
@@ -96,7 +66,10 @@ struct Copy {
             check(!S_ISLNK(info.st_mode), "Link appeared during transfer");
             if (!(entries++ % 128)) tick(true);
         }
-        if (S_ISLNK(info.st_mode)) return; // Container links are rebuilt separately.
+        if (S_ISLNK(info.st_mode)) {
+            check(!moving,"Cannot merge a local save tree containing links");
+            return;
+        }
         struct stat existing{};
         if (!fstatat(to,dst.c_str(),&existing,AT_SYMLINK_NOFOLLOW))
             check(!same(info,existing),"Cannot copy onto itself");
@@ -117,6 +90,10 @@ struct Copy {
             return;
         }
         check(S_ISREG(info.st_mode),"Unsupported file type");
+        if (newerOnly && S_ISREG(existing.st_mode)) {
+            auto a=existing.st_mtim,b=info.st_mtim;
+            if (a.tv_sec>b.tv_sec || (a.tv_sec==b.tv_sec && a.tv_nsec>=b.tv_nsec)) return;
+        }
         auto permissions=outputMode(to,dst.c_str(),info.st_mode&0777);
         struct stat opened{};
         auto input=regular(from,src,opened);
@@ -132,10 +109,96 @@ struct Copy {
             tick();
         }
         verify(input.Get(),info);
-        out.commit(dst,mode ? mode : permissions,report != nullptr);
+        if (newerOnly) {
+            const timespec times[]{opened.st_atim,opened.st_mtim};
+            if (futimens(out.get(),times)<0)
+                check(!moving && (errno==EPERM || errno==EOPNOTSUPP),"Cannot preserve save time");
+        }
+        out.commit(dst,mode ? mode : permissions,moving || report != nullptr);
         notify();
     }
 };
+
+// Profile operations run while Wine is stopped. All traversal below a root is
+// relative to an open directory, never through an existing profile link.
+mode_t kind(const Entry& entry) {
+    struct stat st{};
+    if (!fstatat(entry.parent.Get(),entry.name.c_str(),&st,AT_SYMLINK_NOFOLLOW)) return st.st_mode;
+    check(errno==ENOENT,"Cannot inspect profile path");
+    return 0;
+}
+Fd ensureFolder(int parent,const char* name) {
+    check(!mkdirat(parent,name,0771) || errno==EEXIST,"Cannot create profile directory");
+    Fd fd(openat(parent,name,directory));
+    check(bool(fd),"Invalid profile directory");
+    return fd;
+}
+void mirror(int src,int dst,unsigned depth=0) {
+    if (depth>8) return;
+    children(src,".",[&](int dir,const char* name) {
+        if (!S_ISDIR(inspect(dir,name).st_mode)) return true;
+        Fd next(openat(dir,name,directory));
+        check(bool(next),"Cannot open local saves");
+        auto target=ensureFolder(dst,name);
+        mirror(next.Get(),target.Get(),depth+1);
+        return true;
+    });
+}
+void mergeFolder(const Entry& src,const Entry& dst,bool move) {
+    auto from=src.parent.Get(),to=dst.parent.Get();
+    auto name=src.name.c_str();
+    auto initial=inspect(from,name);
+    check(S_ISDIR(initial.st_mode),"Expected save directory");
+    auto existing=kind(dst);
+    check(!existing || S_ISDIR(existing),"Invalid save destination");
+    if (move && !existing) {
+        if (!renameat(from,name,to,dst.name.c_str())) return;
+        check(errno==EXDEV,"Cannot move local saves");
+    }
+    Copy copy{};
+    copy.newerOnly=true;
+    copy.moving=move;
+    copy.run(from,name,to,dst.name);
+    if (move) {
+        check(same(initial,inspect(from,name)),"Save directory changed");
+        removeTree(from,name,false);
+    }
+}
+void selectFolder(const string& local,const string& backup,const string& target) {
+    Entry point(local,true), stash(backup,true);
+    auto type=kind(point), saved=kind(stash);
+    check(!saved || S_ISDIR(saved),"Invalid local save stash");
+    check(!type || S_ISDIR(type) || S_ISLNK(type),"Unexpected local save file");
+    int dir=point.parent.Get();
+    auto name=point.name.c_str();
+    if (target.empty()) {
+        if (S_ISLNK(type)) check(!unlinkat(dir,name,0),"Cannot unlink save profile");
+        if (saved) mergeFolder(stash,point,true);
+        else ensureFolder(dir,name);
+        return;
+    }
+    Entry profile(target,true);
+    auto folder=ensureFolder(profile.parent.Get(),profile.name.c_str());
+    const Entry& own=S_ISDIR(type) ? point : stash;
+    if (S_ISDIR(kind(own))) {
+        Fd src(openat(own.parent.Get(),own.name.c_str(),directory));
+        check(bool(src),"Cannot open local save tree");
+        mirror(src.Get(),folder.Get());
+    }
+    // Stage a replacement before moving the local folder or changing a link.
+    auto tmp=temporaryName();
+    check(!symlinkat(target.c_str(),dir,tmp.c_str()),"Cannot stage profile link");
+    try {
+        if (S_ISDIR(type)) mergeFolder(point,stash,true);
+        if (renameat(dir,tmp.c_str(),dir,name)) {
+            if (S_ISDIR(type)) mergeFolder(stash,point,true);
+            throw std::runtime_error("Cannot activate save profile");
+        }
+    } catch (...) {
+        unlinkat(dir,tmp.c_str(),0);
+        throw;
+    }
+}
 }
 }
 using namespace winlite::files;
@@ -259,5 +322,21 @@ extern "C" JNIEXPORT void JNICALL FS(linkTo)(JNIEnv* e,jclass,jbyteArray a,jbyte
             throw std::runtime_error("Cannot replace symbolic link");
         }
         throw std::runtime_error("Cannot reserve symbolic link");
+    } IO_ERROR()
+}
+
+#define PROFILE(name) Java_com_winlator_cmod_container_SaveProfiles_##name
+extern "C" JNIEXPORT void JNICALL PROFILE(selectFolder)(JNIEnv* e,jclass,jbyteArray local,
+        jbyteArray stash,jbyteArray target) {
+    try {
+        selectFolder(path(e,local),path(e,stash),target ? path(e,target) : string{});
+    } IO_ERROR()
+}
+extern "C" JNIEXPORT void JNICALL PROFILE(seedFolder)(JNIEnv* e,jclass,jbyteArray from,jbyteArray to) {
+    try {
+        Entry src(path(e,from));
+        auto initial=inspect(src.parent.Get(),src.name.c_str());
+        Entry dst(path(e,to),true,&initial);
+        mergeFolder(src,dst,false);
     } IO_ERROR()
 }

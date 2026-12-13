@@ -438,11 +438,8 @@ public class GuestProgramLauncherComponent extends EnvironmentComponent {
         execEnvVars.put("WRAPPER_LAYER_PATH", rootDir.getPath() + "/usr/lib");
         final String wrapperCachePath = new File(rootDir, "usr/var/cache").getPath();
         execEnvVars.put("WRAPPER_CACHE_PATH", wrapperCachePath);
-        // The wrapper's persistent pipeline cache (WRAPPER_PIPELINE_CACHE) is asked to save here
-        // before Wine is stopped, see ProcessHelper.requestPipelineCacheSave().
+        // The native supervisor prepares this mailbox when the guest is launched.
         final String pipelineCacheRequest = new File(wrapperCachePath, "pipeline_cache.request").getPath();
-        ProcessHelper.clearPipelineCacheRequest(pipelineCacheRequest);
-        ProcessHelper.pipelineCacheRequestPath = pipelineCacheRequest;
         execEnvVars.put("WRAPPER_PIPELINE_CACHE_REQUEST", pipelineCacheRequest);
         execEnvVars.put("WINE_NO_DUPLICATE_EXPLORER", "1");
         execEnvVars.put("PREFIX", rootDir.getPath() + "/usr");

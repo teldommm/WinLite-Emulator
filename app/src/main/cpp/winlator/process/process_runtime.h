@@ -8,14 +8,15 @@ namespace winlite::guest {
 int openPidDescriptor(pid_t pid);
 class ProcessRuntime {
     std::mutex guard;
-    std::string marker;
+    std::string marker, cacheDirectory;
     uint64_t generation = 0;
     Identity launcher{};
     std::vector<Sample> known, pending, selected;
     bool tagged(int dir) const;
     void refresh(int proc, bool full);
 public:
-    void begin(std::string token);
+    void begin(std::string token, std::string cache = {});
+    std::string pipelineDirectory(uint64_t expected);
     bool attach(int proc, pid_t pid);
     void snapshot(int proc, bool full, std::vector<Sample>& out);
     bool running(int proc);

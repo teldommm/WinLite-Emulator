@@ -8,9 +8,7 @@ import com.winlator.cmod.xenvironment.ImageFs
 import org.json.JSONObject
 import org.json.JSONArray
 import java.io.File
-import java.security.MessageDigest
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
+import com.winlator.cmod.core.NativeCloudFiles
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
@@ -26,12 +24,6 @@ object SteamNativeCloud {
     }
     enum class Choice { Cloud, Local }
     enum class Direction { Download, Upload }
-    private fun sha(file: File): String {
-        require(file.length() <= MAX_FILE) { "Save exceeds 64 MiB" }
-        val digest = MessageDigest.getInstance("SHA-1")
-        file.inputStream().use { stream -> val buffer = ByteArray(65536); while (true) { val n = stream.read(buffer); if (n < 0) break; digest.update(buffer, 0, n) } }
-        return digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
-    }
     internal fun resolve(raw: String, roots: Map<String, File>, user: Long): File {
         var path = raw.replace('\\', '/').replace("{64BitSteamID}", user.toString()).replace("{Steam3AccountID}", (user and 0xffffffffL).toString())
         require(path.isNotBlank() && !path.startsWith('/') && !Regex("^[A-Za-z]:").containsMatchIn(path) && path.split('/').none { it == ".." }) { "Unsafe Steam Cloud path" }
@@ -82,8 +74,7 @@ object SteamNativeCloud {
             val hash = item.getString("sha").lowercase()
             require(hash.matches(Regex("[a-f0-9]{40}"))) { "Invalid Cloud checksum" }
             require(item.getLong("size") in 0..MAX_FILE) { "Cloud file exceeds 64 MiB" }
-            require(!target.exists() || target.isFile && target.length() <= MAX_FILE) { "Local save exceeds supported size" }
-            entries[name] = Entry(name, target, hash, if (target.isFile) sha(target) else null, item.getLong("size"), item.optLong("timestamp"))
+            entries[name] = Entry(name, target, hash, NativeCloudFiles.sha(target), item.getLong("size"), item.optLong("timestamp"))
         }
         // Discover NEW local saves only from the game's explicit Windows UFS patterns.
         val patterns = JSONObject(SteamGames.info(context, id).optJSONObject("ufs")?.optJSONObject("savefiles")?.toString() ?: "{}")
@@ -95,22 +86,21 @@ object SteamNativeCloud {
             val path = pattern.optString("path").trim('/', '\\')
             val token = (if (root == "steamuserdata") "" else "%${pattern.getString("root").trim('%')}%/") + if (path.isBlank()) "" else "$path/"
             val folder = resolve(token + ".winlite-path-probe", roots, user).parentFile!!
-            if (!folder.isDirectory) continue
             val wildcard = pattern.optString("pattern", "*")
             require(!wildcard.contains('/') && !wildcard.contains('\\')) { "Unsupported UFS filename pattern" }
             val regex = Regex(wildcard.split('*').joinToString(".*") { part -> part.split('?').joinToString(".") { Regex.escape(it) } }, RegexOption.IGNORE_CASE)
             val recursive = pattern.optString("recursive", "1") != "0"
-            val candidates = if (recursive) folder.walkTopDown().onEnter { !Files.isSymbolicLink(it.toPath()) }.asSequence() else folder.listFiles().orEmpty().asSequence()
-            var count = 0
-            for (file in candidates) {
-                require(++count <= 10000) { "UFS pattern scans too many files" }
-                if (!file.isFile || !regex.matches(file.name) || file.name.equals("steam_autocloud.vdf", true) || file.name.endsWith(".winlite-cloud-tmp")) continue
-                val name = token + file.relativeTo(folder).invariantSeparatorsPath
+            for (relative in NativeCloudFiles.saves(folder, recursive)) {
+                if (!regex.matches(relative.substringAfterLast('/'))) continue
+                require('\\' !in relative) { "Ambiguous Steam Cloud filename" }
+                val name = token + relative
                 val target = resolve(name, roots, user)
                 if (target.path in localPaths) continue
-                require(file.length() <= MAX_FILE && entries.size < 5000)
+                require(entries.size < 5000) { "Cloud library too large for one sync" }
+                require(target == File(folder, relative)) { "Ambiguous Steam Cloud save path" }
+                val hash = checkNotNull(NativeCloudFiles.sha(target)) { "Local save disappeared during preview" }
                 localPaths.add(target.path)
-                entries[name] = Entry(name, target, null, sha(file))
+                entries[name] = Entry(name, target, null, hash)
             }
         }
         Plan(id, user, container, listing.getLong("currentChangeNumber"), entries.values.toList())
@@ -119,7 +109,7 @@ object SteamNativeCloud {
         check(user == plan.user) { "Steam account changed; preview again" }
         val now = listing(session, plan.id)
         check(now.getLong("currentChangeNumber") == plan.change) { "Steam Cloud changed; preview again" }
-        plan.entries.forEach { e -> check((if (e.local.isFile) sha(e.local) else null) == e.localSha) { "Local saves changed; preview again" } }
+        plan.entries.forEach { e -> check(NativeCloudFiles.sha(e.local) == e.localSha) { "Local saves changed; preview again" } }
         val downloads = if (direction == Direction.Download) plan.entries.filter { it.remoteSha != null && it.remoteSha != it.localSha } else emptyList()
         val uploads = if (direction == Direction.Upload) plan.entries.filter { it.localSha != null && it.localSha != it.remoteSha } else emptyList()
         val deadline = android.os.SystemClock.elapsedRealtime() + 300000
@@ -131,25 +121,21 @@ object SteamNativeCloud {
         for ((index, entry) in downloads.withIndex()) {
             check(android.os.SystemClock.elapsedRealtime() < deadline) { "Sync exceeded five minutes; retry remaining files" }
             val bytes = session.downloadCloudFile(plan.id, entry.name) ?: error("Cloud download failed; originals preserved")
-            check(bytes.size.toLong() == entry.size && MessageDigest.getInstance("SHA-1").digest(bytes).joinToString("") { "%02x".format(it.toInt() and 255) } == entry.remoteSha) { "Cloud checksum mismatch; originals preserved" }
-            val file = File(backup, "$index.download").apply { writeBytes(bytes) }; staged[entry] = file
+            check(bytes.size.toLong() == entry.size) { "Cloud size mismatch; originals preserved" }
+            val file = File(backup, "$index.download")
+            NativeCloudFiles.stageDownload(file, bytes, entry.remoteSha!!)
+            staged[entry] = file
             progress(++done, total)
         }
         // All downloads are validated before replacing any save. Retain the previous copies and a manifest.
         val manifest = JSONArray()
         for ((index, entry) in downloads.withIndex()) {
-            if (entry.local.isFile) entry.local.copyTo(File(backup, "$index.original"))
+            entry.localSha?.let { NativeCloudFiles.copyVerified(entry.local, File(backup, "$index.original"), it, null) }
             manifest.put(JSONObject().put("path", entry.local.path).put("backup", "$index.original"))
         }
         File(backup, "manifest.json").writeText(manifest.toString())
         for ((entry, file) in staged) {
-            check((if (entry.local.isFile) sha(entry.local) else null) == entry.localSha) { "Local save changed during transfer; originals retained" }
-            entry.local.parentFile?.mkdirs()
-            val tmp = File(entry.local.parentFile, entry.local.name+".winlite-cloud-tmp")
-            try {
-                file.copyTo(tmp, true)
-                Files.move(tmp.toPath(), entry.local.toPath(), StandardCopyOption.REPLACE_EXISTING)
-            } finally { tmp.delete() }
+            NativeCloudFiles.copyVerified(file, entry.local, entry.remoteSha!!, entry.localSha)
             if (entry.time > 0) entry.local.setLastModified(entry.time*1000)
         }
         if (uploads.isNotEmpty()) {
@@ -161,8 +147,9 @@ object SteamNativeCloud {
             try {
                 for (entry in uploads) {
                     check(android.os.SystemClock.elapsedRealtime() < deadline) { "Sync exceeded five minutes" }
-                    check(sha(entry.local) == entry.localSha) { "Save changed during sync" }
-                    check(session.uploadCloudFile(plan.id, entry.name, entry.local.readBytes(), entry.localSha!!, entry.local.lastModified()/1000, batch.batchId)) { "Cloud upload failed; local saves kept" }
+                    val hash = checkNotNull(entry.localSha)
+                    val content = NativeCloudFiles.readUpload(entry.local, hash)
+                    check(session.uploadCloudFile(plan.id, entry.name, content, hash, entry.local.lastModified()/1000, batch.batchId)) { "Cloud upload failed; local saves kept" }
                     progress(++done, total)
                 }
                 success = true

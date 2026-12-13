@@ -2,6 +2,7 @@
 #include "io.h"
 #include <algorithm>
 #include <chrono>
+#include <charconv>
 #include <cstdio>
 #include <list>
 #include <map>
@@ -170,7 +171,7 @@ class Registry {
         if (high<0 && lowByte<0 && lower(e,target).starts_with(root+u"\\"))
             links[lower(e,s.key)]=target.substr(root.size()+1);
     }
-    void parse(JNIEnv* e,string_view rest) {
+    void parse(JNIEnv* e,string_view rest,bool profile) {
         auto first=rest.find('\n');
         if (first!=rest.npos && first>0 && rest[first-1]=='\r') eol="\r\n";
         auto next=[&] {
@@ -198,6 +199,12 @@ class Registry {
                 preamble+=line;
                 continue;
             }
+            if (profile) {
+                // A profile transfers whole sections, including unknown value formats.
+                if (current->body.empty()) current->body.emplace_back();
+                current->body.back().append(line);
+                continue;
+            }
             if (body=="#link") current->link=true;
             auto name=nameOf(body);
             auto it=current->body.emplace(current->body.end(),line);
@@ -206,7 +213,7 @@ class Registry {
                 current->values.try_emplace(lower(e,*name),it);
             }
         }
-        for (auto& s:sections) readLink(e,s);
+        if (!profile) for (auto& s:sections) readLink(e,s);
     }
     Text resolve(JNIEnv* e,Text key) const {
         key=strip(key);
@@ -246,7 +253,7 @@ class Registry {
         return &s;
     }
 public:
-    Registry(JNIEnv* e,const string& file,bool allowMissing) {
+    Registry(JNIEnv* e,const string& file,bool allowMissing,bool profile=false) {
         auto slash=file.rfind('/');
         check(slash!=file.npos,"Expected absolute registry path");
         filename=file.substr(slash+1);
@@ -267,7 +274,53 @@ public:
             check(n>0,"Incomplete registry file");
             pos+=n;
         }
-        parse(e,data);
+        parse(e,data,profile);
+    }
+    // Import and export use the same raw section storage and atomic commit as edits.
+    static int syncProfile(JNIEnv* e,const string& from,const string& to,bool exporting,int64_t started) {
+        Registry source(e,from,false,true);
+        Registry target(e,to,exporting,true);
+        if (exporting && target.preamble.empty()) target.preamble="WINE REGISTRY Version 2\n\n";
+        int count=0;
+        for (auto& section:source.sections) {
+            auto key=lower(e,section.key);
+            View path=key;
+            if (!path.starts_with(u"software\\")) continue;
+            path.remove_prefix(9);
+            if (path.starts_with(u"wow6432node\\")) path.remove_prefix(12);
+            auto first=path.substr(0,path.find(u'\\'));
+            if (first.empty() || first==u"wine" || first==u"microsoft" || first==u"classes" ||
+                first==u"policies" || first==u"valve" || first==u"khronos" || first==u"winlator") continue;
+            // Last duplicate wins, keeping the destination's original position.
+            if (&*std::prev(source.index.upper_bound(key))->second!=&section) continue;
+            if (exporting) {
+                string_view stamp=content(section.header);
+                stamp.remove_prefix(endQuote(stamp,']')+1);
+                while (stamp.starts_with(' ') || stamp.starts_with('\t')) stamp.remove_prefix(1);
+                while (stamp.ends_with(' ') || stamp.ends_with('\t')) stamp.remove_suffix(1);
+                int64_t seconds{};
+                auto end=stamp.data()+stamp.size();
+                auto parsed=std::from_chars(stamp.data(),end,seconds);
+                if (parsed.ec!=std::errc{} || parsed.ptr!=end || seconds<started-2) continue;
+            }
+            auto [at,limit]=target.index.equal_range(key);
+            if (at==limit) {
+                target.sections.push_back(std::move(section));
+            } else {
+                *at->second=std::move(section);
+                for (++at; at!=limit;) {
+                    target.sections.erase(at->second);
+                    at=target.index.erase(at);
+                }
+            }
+            ++count;
+        }
+        if (count) {
+            source.validate();
+            target.dirty=true;
+            target.save(false,exporting);
+        }
+        return count;
     }
     jstring get(JNIEnv* e,Text key,Text name) {
         auto* s=section(e,key,false);
@@ -449,7 +502,7 @@ public:
               st.st_mtim.tv_nsec==identity.st_mtim.tv_nsec) : (r<0 && errno==ENOENT),
               "Registry changed on disk during edit");
     }
-    void save(bool claimed=false) {
+    void save(bool claimed=false,bool sharedStorage=false) {
         if (!dirty) {
             if (claimed) {
                 std::lock_guard lock(commitLock);
@@ -470,7 +523,8 @@ public:
         validate();
         struct stat replacement{};
         check(!fstat(out.get(),&replacement),"Cannot verify staged registry");
-        out.commit(filename,exists ? (identity.st_mode&0777) : 0600,true);
+        if (sharedStorage) check(!fsync(out.get()),"Cannot sync saved registry");
+        out.commit(filename,exists ? (identity.st_mode&0777) : 0600,!sharedStorage);
         identity=replacement;
         exists=true;
         dirty=false;
@@ -511,4 +565,12 @@ extern "C" JNIEXPORT void JNICALL REG(nativeClose)(JNIEnv*,jclass,jlong h) {
 
 extern "C" JNIEXPORT jobjectArray JNICALL REG(nativeStage)(JNIEnv* e,jclass,jlong h,jobjectArray edits) {
     try {return registry(h)->stage(e,edits);} ON_ERROR(nullptr)
+}
+
+extern "C" JNIEXPORT jint JNICALL Java_com_winlator_cmod_container_SaveRegistry_sync(
+        JNIEnv* e,jclass,jbyteArray from,jbyteArray to,jboolean exporting,jlong started) {
+    try {
+        check(started>=0,"Invalid session time");
+        return Registry::syncProfile(e,path(e,from),path(e,to),exporting,started);
+    } ON_ERROR(0)
 }

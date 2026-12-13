@@ -51,7 +51,7 @@ target_compile_definitions(archive_static PRIVATE HAVE_ZLIB_H=1 HAVE_LIBZ=1 HAVE
 target_include_directories(archive_static PRIVATE "${zstd_src}/lib" "${xz_src}/src/liblzma/api")
 target_link_libraries(archive_static libzstd_static liblzma z)
 
-add_library(winlite_files SHARED filesystem.cpp index.cpp tar.cpp zip.cpp registry.cpp pe.cpp ../ludashix11/base/owned_descriptor.cpp)
+add_library(winlite_files SHARED filesystem.cpp index.cpp tar.cpp zip.cpp registry.cpp pe.cpp link.cpp bitmap.cpp library.cpp steam_cloud.cpp ../ludashix11/base/owned_descriptor.cpp)
 target_include_directories(winlite_files PRIVATE ../ludashix11)
 target_compile_features(winlite_files PRIVATE cxx_std_20)
 target_compile_options(winlite_files PRIVATE -Wall -Wextra -Werror)

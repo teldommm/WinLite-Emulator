@@ -1,4 +1,5 @@
 #include "process_runtime.h"
+#include "pipeline_cache.h"
 #include "proc_reader.h"
 #include "files/io.h"
 #include <chrono>
@@ -10,6 +11,23 @@ using namespace winlite::guest;
 
 extern "C" JNIEXPORT jlong JNICALL PROCESS(session)(JNIEnv*, jclass) {
     return processRuntime().session();
+}
+
+extern "C" JNIEXPORT jint JNICALL PROCESS(savePipelineCache)(JNIEnv* env, jclass, jlong session, jobject thread) {
+    try {
+        auto& runtime = processRuntime();
+        auto directory = runtime.pipelineDirectory(session);
+        if (directory.empty()) return pipeline::Skipped;
+        auto type = env->GetObjectClass(thread);
+        if (!type) return pipeline::Failed;
+        auto interrupted = env->GetMethodID(type, "isInterrupted", "()Z");
+        if (!interrupted) return pipeline::Failed;
+        return pipeline::save(directory, [&] {
+            if (runtime.session() != uint64_t(session)) return true;
+            bool stop = env->CallBooleanMethod(thread, interrupted);
+            return env->ExceptionCheck() || stop;
+        });
+    } catch (const std::exception&) { return pipeline::Failed; }
 }
 
 extern "C" JNIEXPORT void JNICALL PROCESS(shutdown)(JNIEnv*, jclass, jlong session) {
@@ -48,10 +66,10 @@ extern "C" JNIEXPORT jboolean JNICALL PROCESS(daemon)(
     } catch (const std::exception& ex) { winlite::files::fail(env, ex.what()); return false; }
 }
 
-extern "C" JNIEXPORT jint JNICALL PROCESS(control)(JNIEnv*,jclass,jint action,jint pid) {
+extern "C" JNIEXPORT jint JNICALL PROCESS(controlSession)(JNIEnv*,jclass,jint action,jint pid,jlong session) {
     constexpr int signals[] = {SIGSTOP,SIGCONT,SIGTERM,SIGKILL};
     if (action < 0 || action >= 4 || pid < 0) return -1;
-    return processRuntime().control(signals[action],pid);
+    return processRuntime().control(signals[action],pid,session);
 }
 extern "C" JNIEXPORT jintArray JNICALL PROCESS(pids)(JNIEnv* env,jclass) {
     proc::File root(AT_FDCWD,"/proc",O_DIRECTORY);

@@ -16,7 +16,7 @@ import com.winlator.cmod.core.WineInfo;
 import com.winlator.cmod.core.WineThemeManager;
 import com.winlator.cmod.xenvironment.ImageFs;
 
-import java.util.Arrays;
+import com.winlator.cmod.core.NativeLibraryIndex;
 
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -56,30 +56,18 @@ public class ContainerManager {
         containers.clear();
         maxContainerId = 0;
 
-        try {
-            File[] files = homeDir.listFiles();
-            if (files != null) {
-                for (File file : files) {
-                    if (file.isDirectory()) {
-                        if (file.getName().startsWith(ImageFs.USER + "-")) {
-                            Container container = new Container(
-                                    Integer.parseInt(file.getName().replace(ImageFs.USER + "-", "")), this
-                            );
-
-                            container.setRootDir(new File(homeDir, ImageFs.USER + "-" + container.id));
-                            File configFile = container.getConfigFile();
-                            if (!configFile.isFile() || configFile.length() == 0) continue;
-                            JSONObject data = new JSONObject(FileUtils.readString(configFile));
-                            container.loadData(data);
-                            containers.add(container);
-                            maxContainerId = Math.max(maxContainerId, container.id);
-                        }
-                    }
-                }
+        NativeLibraryIndex.containers(homeDir, ImageFs.USER, (root, data) -> {
+            try {
+                int id = Integer.parseInt(root.getName().substring(ImageFs.USER.length() + 1));
+                Container container = new Container(id, this);
+                container.setRootDir(root);
+                container.loadData(new JSONObject(data));
+                containers.add(container);
+                maxContainerId = Math.max(maxContainerId, id);
+            } catch (JSONException | RuntimeException e) {
+                Log.w("ContainerManager", "Cannot load " + root, e);
             }
-        } catch (JSONException | NullPointerException e) {
-            Log.e("ContainerManager", "Error loading containers", e);
-        }
+        });
     }
 
 
@@ -232,23 +220,17 @@ public class ContainerManager {
     public ArrayList<Shortcut> loadShortcuts() {
         ArrayList<Shortcut> shortcuts = new ArrayList<>();
         for (Container container : containers) {
-            File desktopDir = container.getDesktopDir();
-            ArrayList<File> files = new ArrayList<>();
-            if (desktopDir.exists())
-                files.addAll(Arrays.asList(desktopDir.listFiles()));
-            if (files != null) {
-                for (File file : files) {
-                    String fileName = file.getName();
-                    if (fileName.endsWith(".lnk")) {
-                        String filePath = file.getPath();
-                        File desktopFile = new File(filePath.substring(0, filePath.lastIndexOf(".")) + ".desktop");
-                        if (!desktopFile.exists()) {
-                            MSLink.createDesktopFile(file, context);
-                            shortcuts.add(new Shortcut(container, desktopFile));
-                        }
-                    }
-                    else if (fileName.endsWith(".desktop")) shortcuts.add(new Shortcut(container, file));
-                }
+            ArrayList<File> links = new ArrayList<>();
+            NativeLibraryIndex.desktop(container.getDesktopDir(), (file, text) -> {
+                if (text == null) links.add(file);
+                else shortcuts.add(new Shortcut(container, file, text));
+            });
+            // Do not add entries to a directory while readdir is in progress.
+            for (File link : links) {
+                String path = link.getPath();
+                File target = new File(path.substring(0, path.length() - 4) + ".desktop");
+                if (!target.exists() && MSLink.createDesktopFile(link, context))
+                    shortcuts.add(new Shortcut(container, target));
             }
         }
 

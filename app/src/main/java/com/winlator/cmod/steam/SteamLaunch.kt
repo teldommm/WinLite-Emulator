@@ -1,5 +1,7 @@
 package com.winlator.cmod.steam
 
+import com.winlator.cmod.core.NativeLibraryIndex
+
 import android.content.Context
 import com.winlator.cmod.container.Container
 import com.winlator.cmod.container.Shortcut
@@ -146,9 +148,7 @@ object SteamLaunch {
     }
     private fun writeShortcut(container: Container, id: Int, target: String, mode: String): File {
         container.desktopDir.mkdirs()
-        val file = container.desktopDir.listFiles()?.firstOrNull {
-            it.extension == "desktop" && Shortcut(container, it).getExtra("steamAppId") == id.toString()
-        } ?: File(container.desktopDir, "Steam-$id.desktop")
+        val file = NativeLibraryIndex.steamShortcut(container.desktopDir, id) ?: File(container.desktopDir, "Steam-$id.desktop")
         val previous = if (file.isFile) Shortcut(container, file) else null
         val args = previous?.let(::gameArguments).orEmpty()
         val exec = "Exec=wine ${SteamCatalog.desktopExecPath(target)}"

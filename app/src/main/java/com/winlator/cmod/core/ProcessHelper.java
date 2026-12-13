@@ -5,7 +5,6 @@ import android.util.Log;
 import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
-import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 public abstract class ProcessHelper {
@@ -23,88 +22,19 @@ public abstract class ProcessHelper {
         if (pid > 1) GuestProcesses.control(GuestProcesses.KILL, pid);
     }
 
-    /** File the Vulkan wrapper watches (WRAPPER_PIPELINE_CACHE_REQUEST); set when Wine is launched. */
-    public static volatile String pipelineCacheRequestPath;
-    private static final long PIPELINE_CACHE_SAVE_TIMEOUT_MS = 30000;
-
-    /**
-     * Asks the Vulkan wrapper of every running Wine process to write its pipeline cache to disk and
-     * waits for the answer. Wine is stopped with SIGTERM and killed 1.5 s later, which is far too
-     * little to serialize a big cache, so without this a game that is closed from the menu never
-     * keeps what it compiled. Does nothing when no wrapper is listening (cache off, stale markers).
-     * Must be called with the Wine processes running (not stopped) and off the main thread.
-     */
-    public static void requestPipelineCacheSave() {
-        final String request = pipelineCacheRequestPath;
-        if (request == null) return;
-        final File requestFile = new File(request);
-        final File dir = requestFile.getParentFile();
-        if (dir == null) return;
-        try {
-            if (listLiveCacheListeners(dir, requestFile.getName()).isEmpty()) return;
-
-            final String token = Long.toString(System.nanoTime());
-            final File doneFile = new File(request + ".done");
-            // Written in one piece; the wrapper compares the whole content with the last token.
-            java.nio.file.Files.write(requestFile.toPath(), token.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-            Log.i("ProcessHelper", "Asked the wrapper to save the pipeline cache");
-
-            final long deadline = System.currentTimeMillis() + PIPELINE_CACHE_SAVE_TIMEOUT_MS;
-            while (System.currentTimeMillis() < deadline) {
-                if (doneFile.isFile() && token.equals(new String(
-                        java.nio.file.Files.readAllBytes(doneFile.toPath()),
-                        java.nio.charset.StandardCharsets.UTF_8))) {
-                    Log.i("ProcessHelper", "Pipeline cache saved");
-                    return;
-                }
-                // Every process that listened is gone: nobody is going to answer
-                if (listLiveCacheListeners(dir, requestFile.getName()).isEmpty()) return;
-                Thread.sleep(100);
-            }
-            Log.w("ProcessHelper", "Pipeline cache save timed out");
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        } catch (Exception e) {
-            Log.w("ProcessHelper", "Pipeline cache save request failed: " + e);
-        }
-    }
-
-    /** Processes that have a wrapper pipeline cache open: "<request>.alive.<pid>" with a live pid. */
-    private static List<Integer> listLiveCacheListeners(File dir, String requestName) {
-        final ArrayList<Integer> result = new ArrayList<>();
-        final String prefix = requestName + ".alive.";
-        final String[] names = dir.list();
-        if (names == null) return result;
-        for (String name : names) {
-            if (!name.startsWith(prefix)) continue;
-            try {
-                int pid = Integer.parseInt(name.substring(prefix.length()));
-                if (new File("/proc/" + pid).exists()) result.add(pid);
-            } catch (NumberFormatException ignored) {
-            }
-        }
-        return result;
-    }
-
-    /** Forgets what an earlier session left behind. */
-    public static void clearPipelineCacheRequest(String request) {
-        if (request == null) return;
-        final File requestFile = new File(request);
-        final File dir = requestFile.getParentFile();
-        if (dir == null) return;
-        final String[] names = dir.list();
-        if (names == null) return;
-        for (String name : names) {
-            if (name.equals(requestFile.getName()) || name.startsWith(requestFile.getName() + ".")) {
-                //noinspection ResultOfMethodCallIgnored
-                new File(dir, name).delete();
-            }
-        }
+    /** Called off the main thread while the guest can still flush its Vulkan cache. */
+    private static void requestPipelineCacheSave(long session) {
+        int result = GuestProcesses.savePipelineCache(session, Thread.currentThread());
+        if (result == GuestProcesses.CACHE_SAVED) Log.i("ProcessHelper", "Pipeline cache saved");
+        else if (result == GuestProcesses.CACHE_TIMEOUT) Log.w("ProcessHelper", "Pipeline cache save timed out");
+        else if (result == GuestProcesses.CACHE_FAILED) Log.w("ProcessHelper", "Pipeline cache save failed");
     }
 
     public static void terminateAllWineProcesses() {
-        requestPipelineCacheSave();
-        GuestProcesses.control(GuestProcesses.TERMINATE, 0);
+        long session = GuestProcesses.session();
+        if (session == 0) return;
+        requestPipelineCacheSave(session);
+        GuestProcesses.controlSession(GuestProcesses.TERMINATE, 0, session);
     }
 
     public static void pauseAllWineProcesses() {
@@ -118,8 +48,9 @@ public abstract class ProcessHelper {
     /** Called from shutdown workers only. A stopped guest must resume before TERM. */
     public static void shutdownWine() {
         long session = GuestProcesses.session();
-        resumeAllWineProcesses();
-        requestPipelineCacheSave();
+        if (session == 0) return;
+        GuestProcesses.controlSession(GuestProcesses.RESUME, 0, session);
+        requestPipelineCacheSave(session);
         GuestProcesses.shutdown(session);
     }
 

@@ -286,7 +286,13 @@ public final class GameSaveManager {
             return create ? SaveProfiles.obtainProfileDir(shortcut) : SaveProfiles.findProfileDir(shortcut);
         }
         // Mode off: the saves are the container's own folders (set aside while a profile is linked).
-        if (!ProcessHelper.hasRunningWineProcesses()) SaveProfiles.prepareLocal(shortcut.container);
+        if (!ProcessHelper.hasRunningWineProcesses()) {
+            try { SaveProfiles.prepareLocal(shortcut.container); }
+            catch (java.io.IOException e) {
+                Log.e(TAG, "Cannot restore local saves", e);
+                return null;
+            }
+        }
         return new File(shortcut.container.getRootDir(), ".wine/drive_c/users/" + ImageFs.USER);
     }
 

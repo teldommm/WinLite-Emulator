@@ -18,14 +18,10 @@ import com.winlator.cmod.widget.TouchpadView;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.hardware.input.InputManager;
-import android.net.LocalServerSocket;
-import android.net.LocalSocket;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 
-import java.io.IOException;
-import java.nio.ByteBuffer;
-import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
@@ -34,13 +30,13 @@ import java.util.Set;
 public class WinHandler {
     static { System.loadLibrary("ludashix11"); }
     private static native long nativeCreate();
-    private static native boolean nativeStart(long handle, long display);
-    private static native boolean nativeCommand(long handle, byte[] packet, int length);
+    private static native int nativeStart(long handle, long display, boolean rumble);
+    private static native boolean nativeCommand(long handle, int code, byte[] text, int pid, int mask, long window);
     private static native void nativeMouse(long handle, int flags, float x, float y, int wheel);
     private static native void nativeEnable(long handle, boolean enabled);
     private static native byte[] nativeTakeProcesses(long handle);
     private static native void nativeCancelProcesses(long handle);
-    private static native int nativePoll(long handle, byte[] packet);
+    private static native int nativePoll(long handle, int[] feedback);
     private static native void nativeStop(long handle);
     private static native void nativeDestroy(long handle);
 
@@ -50,8 +46,7 @@ public class WinHandler {
     public static final byte FLAG_INPUT_TYPE_XINPUT = 0x04;
     public static final byte FLAG_INPUT_TYPE_DINPUT = 0x08;
     public static final byte DEFAULT_INPUT_TYPE = FLAG_INPUT_TYPE_XINPUT;
-    private final ByteBuffer sendData = ByteBuffer.allocate(64).order(ByteOrder.LITTLE_ENDIAN);
-    private final ByteBuffer receiveData = ByteBuffer.allocate(64).order(ByteOrder.LITTLE_ENDIAN);
+    private final int[] feedback = new int[4];
     private volatile OnGetProcessInfoListener onGetProcessInfoListener;
     private final Map<Integer, ExternalController> controllers = new HashMap<>();
     private final android.util.SparseArray<ExternalController> activeControllers = new android.util.SparseArray<>();
@@ -61,22 +56,19 @@ public class WinHandler {
     private static final int MAX_CONTROLLERS = 4;
     private static final int OSC_DEVICE_ID = -1;
     private FakeInputWriter[] writers = new FakeInputWriter[MAX_CONTROLLERS];
-    // Read by the vibration thread as well, so it must tolerate concurrent changes.
+    // Read by the input consumer as well, so it must tolerate concurrent changes.
     private final Map<Integer, Integer> deviceToSlot = new java.util.concurrent.ConcurrentHashMap<>();
     private Set<Integer> usedSlots = new HashSet<>();
     private String fakeInputBasePath;
     private volatile DirectXInputSlots directXInputSlots;
     private boolean directXInputClosed;
-    private static final byte DIRECT_XINPUT_RUMBLE = 14;
-    private static final int DIRECT_XINPUT_RUMBLE_TAG = 0x31525857; // WXR1 (little endian)
+    private static final int DIRECT_XINPUT_RUMBLE = 14, EVDEV_RUMBLE = 15;
     // Output is held back until prepareGamepadsForWine() has run.
     private volatile boolean gamepadsReady = false;
     // The one fake pad created before Wine starts. It has no owner yet: the first device that
     // really sends input (physical pad or on-screen pad) takes it over, so the game sees a single
     // pad (pad A) that is the one actually being played, never an idle extra one.
     private int pendingSlot = -1;
-    private LocalServerSocket vibrationServer;
-    private volatile boolean vibrationRunning = false;
     private boolean[] vibrationEnabledSlots = new boolean[MAX_CONTROLLERS];
 
     // GamepadMode.NONE: the game gets no gamepad at all — no slot is ever assigned, so no fake
@@ -122,105 +114,33 @@ public class WinHandler {
         }
     }
 
-    private boolean sendPacket() {
-        boolean ok = runtime != 0 && nativeCommand(runtime, sendData.array(), sendData.position());
-        if (!ok) Log.w("WinHandler", "Command queue unavailable");
-        return ok;
+    private synchronized void sendCommand(int code, String text, int pid, int mask, long window) {
+        byte[] bytes = text == null ? null : text.getBytes(StandardCharsets.UTF_8);
+        if (runtime == 0 || !nativeCommand(runtime, code, bytes, pid, mask, window))
+            Log.w("WinHandler", "Guest command rejected: " + code);
     }
 
     public void exec(String command) {
         command = command.trim();
-        if (command.isEmpty())
-            return;
-
-        String filename;
-        String parameters;
-
-        if (command.startsWith("\"") && command.indexOf('"', 1) > 0) {
-            // If the command is quoted, extract the quoted part as the filename
-            int firstQuote = command.indexOf("\"");
-            int lastQuote = command.indexOf('"', 1);
-            filename = command.substring(firstQuote + 1, lastQuote);
-            if (lastQuote + 1 < command.length()) {
-                parameters = command.substring(lastQuote + 1).trim();
-            } else {
-                parameters = "";
-            }
-        } else {
-            // Standard split when no quotes
-            String[] cmdList = command.split(" ", 2);
-            filename = cmdList[0];
-            if (cmdList.length > 1) {
-                parameters = cmdList[1];
-            } else {
-                parameters = "";
-            }
-        }
-
-        synchronized (this) {
-            byte[] filenameBytes = filename.getBytes();
-            byte[] parametersBytes = parameters.getBytes();
-            if (filenameBytes.length + parametersBytes.length > 51) {
-                Log.w("WinHandler", "EXEC exceeds the guest packet size");
-                return;
-            }
-
-            sendData.rewind();
-            sendData.put(RequestCodes.EXEC);
-            sendData.putInt(filenameBytes.length + parametersBytes.length + 8);
-            sendData.putInt(filenameBytes.length);
-            sendData.putInt(parametersBytes.length);
-            sendData.put(filenameBytes);
-            sendData.put(parametersBytes);
-            sendPacket();
-        }
+        if (!command.isEmpty()) sendCommand(RequestCodes.EXEC, command, 0, 0, 0);
     }
 
-    public void killProcess(final String processName) {
-        synchronized (this) {
-            sendData.rewind();
-            sendData.put(RequestCodes.KILL_PROCESS);
-            byte[] bytes = processName.getBytes();
-            if (bytes.length > 59) { Log.w("WinHandler", "Process name too long"); return; }
-            sendData.putInt(bytes.length);
-            sendData.put(bytes);
-            sendPacket();
-        }
+    public void killProcess(String processName) {
+        sendCommand(RequestCodes.KILL_PROCESS, processName, 0, 0, 0);
     }
 
     synchronized void listProcesses(OnGetProcessInfoListener owner) {
         if (owner == null || onGetProcessInfoListener != owner || runtime == 0) return;
-        sendData.clear();
-        sendData.put(RequestCodes.LIST_PROCESSES).putInt(0);
-        // A refresh while a snapshot is outstanding is coalesced by the native inbox.
-        nativeCommand(runtime, sendData.array(), sendData.position());
+        // The native inbox coalesces requests while a snapshot is outstanding.
+        nativeCommand(runtime, RequestCodes.LIST_PROCESSES, null, 0, 0, 0);
     }
 
-    public void setProcessAffinity(final String processName, final int affinityMask) {
-        synchronized (this) {
-            byte[] bytes = processName.getBytes();
-            if (bytes.length > 50) { Log.w("WinHandler", "Affinity name too long"); return; }
-            sendData.rewind();
-            sendData.put(RequestCodes.SET_PROCESS_AFFINITY);
-            sendData.putInt(9 + bytes.length);
-            sendData.putInt(0);
-            sendData.putInt(affinityMask);
-            sendData.put((byte) bytes.length);
-            sendData.put(bytes);
-            sendPacket();
-        }
+    public void setProcessAffinity(String processName, int affinityMask) {
+        sendCommand(RequestCodes.SET_PROCESS_AFFINITY, processName, 0, affinityMask, 0);
     }
 
-    public void setProcessAffinity(final int pid, final int affinityMask) {
-        synchronized (this) {
-            sendData.rewind();
-            sendData.put(RequestCodes.SET_PROCESS_AFFINITY);
-            sendData.putInt(9);
-            sendData.putInt(pid);
-            sendData.putInt(affinityMask);
-            sendData.put((byte) 0);
-            sendPacket();
-        }
+    public void setProcessAffinity(int pid, int affinityMask) {
+        sendCommand(RequestCodes.SET_PROCESS_AFFINITY, null, pid, affinityMask, 0);
     }
 
     // Touch Mode "Off": every mouse event bound for Windows (relative mouse, stick/button mouse
@@ -240,12 +160,8 @@ public class WinHandler {
         bringToFront(processName, 0);
     }
 
-    public synchronized void bringToFront(final String processName, final long handle) {
-        byte[] bytes = processName.getBytes();
-        if (bytes.length > 51) { Log.w("WinHandler", "Window name too long"); return; }
-        sendData.clear();
-        sendData.put(RequestCodes.BRING_TO_FRONT).putInt(bytes.length).put(bytes).putLong(handle);
-        sendPacket();
+    public void bringToFront(String processName, long handle) {
+        sendCommand(RequestCodes.BRING_TO_FRONT, processName, 0, 0, handle);
     }
 
     synchronized void setOnGetProcessInfoListener(OnGetProcessInfoListener listener) {
@@ -289,32 +205,6 @@ public class WinHandler {
             }
         }
         closeFakeInputWriter();
-    }
-
-    private synchronized void startVibrationListener() {
-        if (vibrationRunning || stopped) return;
-        try {
-            vibrationServer = new LocalServerSocket("winlator_vibration");
-        } catch (IOException e) {
-            Log.w("WinHandler", "Vibration socket unavailable", e);
-            return;
-        }
-        vibrationRunning = true;
-        LocalServerSocket server = vibrationServer;
-        new Thread(() -> {
-            byte[] bytes = new byte[8];
-            ByteBuffer data = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
-            while (vibrationRunning) {
-                try (LocalSocket client = server.accept()) {
-                    client.setSoTimeout(500);
-                    new java.io.DataInputStream(client.getInputStream()).readFully(bytes);
-                    triggerVibration(data.getShort(0) & 65535, data.getShort(2) & 65535,
-                            data.getShort(4) & 65535, data.getShort(6) & 65535);
-                } catch (IOException e) {
-                    if (vibrationRunning) Log.w("WinHandler", "Vibration read failed", e);
-                }
-            }
-        }, "WinLite-rumble").start();
     }
 
     private synchronized void triggerVibration(int strong, int weak, int durationMs, int slot) {
@@ -411,7 +301,7 @@ public class WinHandler {
         return MAX_CONTROLLERS;
     }
 
-    private void handleRequest(byte requestCode) {
+    private void handleRequest(int requestCode) {
         switch (requestCode) {
             case RequestCodes.GET_PROCESS: {
                 OnGetProcessInfoListener listener;
@@ -423,13 +313,10 @@ public class WinHandler {
                 if (listener != null && snapshot != null) listener.onProcesses(snapshot);
                 break;
             }
+            case EVDEV_RUMBLE:
             case DIRECT_XINPUT_RUMBLE: {
-                if (directXInputSlots == null || receiveData.getInt() != DIRECT_XINPUT_RUMBLE_TAG) break;
-                int slot = Byte.toUnsignedInt(receiveData.get());
-                int strong = Short.toUnsignedInt(receiveData.getShort());
-                int weak = Short.toUnsignedInt(receiveData.getShort());
-                int duration = Short.toUnsignedInt(receiveData.getShort());
-                triggerVibration(strong, weak, Math.min(duration, 3000), slot);
+                if (requestCode == EVDEV_RUMBLE || directXInputSlots != null)
+                    triggerVibration(feedback[0], feedback[1], feedback[2], feedback[3]);
                 break;
             }
             default: {
@@ -442,7 +329,9 @@ public class WinHandler {
     public synchronized void start(long display) {
         if (started || stopped) return;
         long handle = runtime;
-        if (handle == 0 || !nativeStart(handle, display)) {
+        int status = handle == 0 ? 0 : nativeStart(handle, display, fakeInputBasePath != null);
+        if (status == 2) Log.w("WinHandler", "Vibration socket unavailable");
+        if (status == 0) {
             nativeDestroy(handle);
             runtime = 0;
             Log.e("WinHandler", "Unable to start loopback transport");
@@ -451,11 +340,11 @@ public class WinHandler {
         try {
             new Thread(() -> {
                 try {
-                    while (!stopped && nativePoll(handle, receiveData.array()) > 0) {
-                        if (stopped) break;
-                        receiveData.rewind();
+                    while (!stopped) {
+                        int event = nativePoll(handle, feedback);
+                        if (event == 0 || stopped) break;
                         try {
-                            handleRequest(receiveData.get());
+                            handleRequest(event);
                         } catch (RuntimeException e) {
                             Log.w("WinHandler", "Guest callback failed", e);
                         }
@@ -643,7 +532,6 @@ public class WinHandler {
         if (fakeInputPath != null && !fakeInputPath.isEmpty()) {
             this.fakeInputBasePath = fakeInputPath;
             Log.d("WinHandler", "FakeInputWriter base path set: " + fakeInputPath);
-            startVibrationListener();
         }
     }
 
@@ -666,15 +554,6 @@ public class WinHandler {
         activeControllers.clear();
         fallbackSlot = -1;
         com.winlator.cmod.widget.TouchHaptics.shared(activity).stopAllRumble();
-
-        vibrationRunning = false;
-        if (vibrationServer != null) {
-            try {
-                vibrationServer.close();
-            } catch (IOException e) {
-            }
-            vibrationServer = null;
-        }
     }
 
     /**

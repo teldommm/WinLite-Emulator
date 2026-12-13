@@ -6,6 +6,10 @@ public final class NativeInput {
     private NativeInput() {}
     // Four axes followed by four device flat values and two triggers.
     public static native void physical(float[] axes, float dead);
+    public static native long openTouch();
+    public static native void closeTouch(long id);
+    public static native boolean routeTouch(long id, int action, float[] layout, int elements,
+            float[] points, int count, int[] output, int width, int height);
     public static native long openMouse();
     public static native void closeMouse(long handle);
     public static native boolean mouseSource(long handle, int index, float x, float y, long keys,

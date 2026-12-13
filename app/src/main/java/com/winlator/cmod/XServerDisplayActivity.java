@@ -674,8 +674,8 @@ public class XServerDisplayActivity extends AppCompatActivity {
             setupSidebarInputControls();
             Executors.newSingleThreadExecutor().execute(() -> {
                 // Before Wine starts: link this game's save profile (Winlator/saves) into the container.
-                SaveProfiles.apply(this, container, shortcut);
                 try {
+                    SaveProfiles.apply(this, container, shortcut);
                     setupWineSystemFiles();
                 } catch (IOException | java.io.UncheckedIOException e) {
                     Log.e("XServerDisplayActivity", "Cannot prepare Wine system files", e);
@@ -2534,7 +2534,7 @@ public class XServerDisplayActivity extends AppCompatActivity {
 
         touchpadView.setSensitivity(globalCursorSpeed);
         // No controls any more: no pointer may stay on the touchpad's ignore list.
-        touchpadView.setPointerIdsToIgnore(java.util.Collections.emptySet());
+        touchpadView.setIgnoredPointerMask(0);
 
         inputControlsView.invalidate();
         winHandler.sendGamepadState();

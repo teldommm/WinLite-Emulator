@@ -13,6 +13,7 @@
 #include <mutex>
 #include "task_manager/process_batch.h"
 #include "input/processing.h"
+#include "input/rumble_server.h"
 #include "base/owned_descriptor.h"
 
 namespace winlite::input {
@@ -44,6 +45,7 @@ void cursor(int64_t display, int x, int y);
 class Runtime {
     std::mutex lock;
     tasks::Batch processes;
+    RumbleServer rumble;
     ludashi::x11::OwnedDescriptor socketFd, wakeFd, pollFd;
     sockaddr_in guest{};
     int64_t display = 0;
@@ -113,6 +115,9 @@ public:
         }
         return true;
     }
+
+    // Called after the UDP transport starts, before the consumer is published.
+    bool startRumble() { return rumble.start(pollFd.Get()); }
 
     bool command(const Packet& p) {
         std::lock_guard guard(lock);
@@ -191,35 +196,40 @@ public:
                 bool writable = flush(64);
                 timeout = ready && size ? (writable ? 0 : 1) : -1;
             }
-            epoll_event events[2];
-            int count = epoll_wait(pollFd.Get(), events, 2, timeout);
+            // Consume one ready descriptor per turn. epoll rotates the ready list,
+            // so returning a feedback event cannot starve the next ready source.
+            epoll_event event{};
+            int count = epoll_wait(pollFd.Get(), &event, 1, rumble.timeout(timeout));
             if (count < 0 && errno != EINTR) return 0;
-            for (int i = 0; i < count; ++i) {
-                if (events[i].data.fd == wakeFd.Get()) {
-                    eventfd_t value;
-                    while (eventfd_read(wakeFd.Get(), &value) < 0 && errno == EINTR) {}
-                    continue;
-                }
-                // Yield to outgoing input even during a flood of feedback.
-                for (int j = 0; j < 32; ++j) {
-                    sockaddr_in src{};
-                    socklen_t len = sizeof src;
-                    auto n = recvfrom(socketFd.Get(), p.data(), p.size(), MSG_TRUNC,
-                                      reinterpret_cast<sockaddr*>(&src), &len);
-                    if (n < 0) break;
-                    if (!n || n > 64 || src.sin_addr.s_addr != guest.sin_addr.s_addr) continue;
-                    if (p[0] == 14 && n == 12 && get<uint32_t>(p, 1) == 0x31525857 && p[5] < 4)
-                        return 12;
-                    if (src.sin_port != guest.sin_port) continue;
-                    if (p[0] == 1) {
-                        std::lock_guard guard(lock);
-                        ready = true;
-                    } else if (p[0] == 13 && n >= 5) {
-                        cursor(display, get<int16_t>(p, 1), get<int16_t>(p, 3));
-                    } else if (p[0] == 5) {
-                        std::lock_guard guard(lock);
-                        if (processes.push(p.data(), size_t(n))) return 1;
-                    }
+            if (count <= 0) continue;
+            if (event.data.fd == wakeFd.Get()) {
+                eventfd_t value;
+                while (eventfd_read(wakeFd.Get(), &value) < 0 && errno == EINTR) {}
+                continue;
+            }
+            if (event.data.fd != socketFd.Get()) {
+                if (rumble.receive(pollFd.Get(), event.data.fd, p.data())) return 8;
+                continue;
+            }
+            // Yield to outgoing input even during a flood of feedback.
+            for (int j = 0; j < 32; ++j) {
+                sockaddr_in src{};
+                socklen_t len = sizeof src;
+                auto n = recvfrom(socketFd.Get(), p.data(), p.size(), MSG_TRUNC,
+                                  reinterpret_cast<sockaddr*>(&src), &len);
+                if (n < 0) break;
+                if (!n || n > 64 || src.sin_addr.s_addr != guest.sin_addr.s_addr) continue;
+                if (p[0] == 14 && n == 12 && get<uint32_t>(p, 1) == 0x31525857 && p[5] < 4)
+                    return 12;
+                if (src.sin_port != guest.sin_port) continue;
+                if (p[0] == 1) {
+                    std::lock_guard guard(lock);
+                    ready = true;
+                } else if (p[0] == 13 && n >= 5) {
+                    cursor(display, get<int16_t>(p, 1), get<int16_t>(p, 3));
+                } else if (p[0] == 5) {
+                    std::lock_guard guard(lock);
+                    if (processes.push(p.data(), size_t(n))) return 1;
                 }
             }
         }

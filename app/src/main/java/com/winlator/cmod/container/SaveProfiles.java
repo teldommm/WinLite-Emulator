@@ -11,11 +11,7 @@ import org.json.JSONObject;
 
 import java.io.File;
 import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.LinkOption;
-import java.nio.file.Path;
-import java.nio.file.Paths;
-import java.nio.file.StandardCopyOption;
+import java.nio.charset.StandardCharsets;
 import java.util.HashSet;
 import java.util.Locale;
 import java.util.Set;
@@ -87,7 +83,13 @@ public final class SaveProfiles {
             "AppData/Roaming/Goldberg SteamEmu Saves/settings",
     };
 
-    private static final int MIRROR_MAX_DEPTH = 8;
+    static { System.loadLibrary("winlite_files"); }
+    private static native void selectFolder(byte[] local, byte[] stash, byte[] profile) throws IOException;
+    private static native void seedFolder(byte[] source, byte[] target) throws IOException;
+
+    private static byte[] path(File file) {
+        return file.getAbsolutePath().getBytes(StandardCharsets.UTF_8);
+    }
 
     private SaveProfiles() {}
 
@@ -205,9 +207,9 @@ public final class SaveProfiles {
      * overlay is prepared. Never deletes save data: a folder that cannot be set aside is left in
      * place and not linked.
      */
-    public static void apply(Context context, Container container, Shortcut shortcut) {
+    public static synchronized void apply(Context context, Container container, Shortcut shortcut) throws IOException {
         // A game session that never finished (killed, crashed): save its registry keys first.
-        SaveRegistry.finishSession(context);
+        if (!SaveRegistry.finishSession(context)) throw new IOException("Previous registry export pending");
         File users = new File(container.getRootDir(), ".wine/drive_c/users");
         File stash = new File(container.getRootDir(), LOCAL_STASH_DIR);
         if (!isEnabled(shortcut)) {
@@ -221,22 +223,19 @@ public final class SaveProfiles {
             return;
         }
 
-        for (String[] link : LINKS) {
-            File point = new File(users, link[0]);
-            File target = new File(profile, link[1]);
-            if (!target.isDirectory() && !target.mkdirs()) {
-                Log.e(TAG, "Could not create " + target);
-                continue;
+        try {
+            for (String[] link : LINKS) {
+                selectFolder(path(new File(users, link[0])), path(new File(stash, link[0])),
+                        path(new File(profile, link[1])));
             }
-            // Keep the container's own folder skeleton (My Games, ...) in the profile: it is still in
-            // the container's folder, or already in the stash when an earlier launch linked it.
-            File own = Files.isSymbolicLink(point.toPath()) ? new File(stash, link[0]) : point;
-            mirrorDirs(own, target, 0);
-            linkPoint(point, target, new File(stash, link[0]));
+            SaveRegistry.beforeLaunch(context, container, profile);
+        } catch (IOException failure) {
+            try { restoreLocal(users, stash); }
+            catch (IOException rollback) { failure.addSuppressed(rollback); }
+            throw failure;
         }
         File temp = new File(profile, TEMP_DIR);
         if (temp.isDirectory()) FileUtils.clear(temp);
-        SaveRegistry.beforeLaunch(context, container, profile);
         Log.i(TAG, "Container " + container.id + " uses save profile " + profile.getName());
     }
 
@@ -244,7 +243,7 @@ public final class SaveProfiles {
      * Gives the container its own folders back (as a launch in "off" mode would), so code in the
      * app can read the saves of a game without a profile. Only while Wine is not running.
      */
-    public static synchronized void prepareLocal(Container container) {
+    public static synchronized void prepareLocal(Container container) throws IOException {
         restoreLocal(new File(container.getRootDir(), ".wine/drive_c/users"),
                 new File(container.getRootDir(), LOCAL_STASH_DIR));
     }
@@ -369,7 +368,7 @@ public final class SaveProfiles {
         return null;
     }
 
-    private static String readMetaId(File dir) {
+    static String readMetaId(File dir) {
         JSONObject meta = readMeta(dir);
         return meta != null ? meta.optString("id", null) : null;
     }
@@ -439,133 +438,21 @@ public final class SaveProfiles {
         File common = new File(getRoot(), COMMON_DIR);
         for (String rel : IDENTITY_SEEDS) {
             File src = new File(common, rel);
-            if (src.isDirectory()) copyMerge(src, new File(profile, rel));
+            if (!src.isDirectory()) continue;
+            try { seedFolder(path(src), path(new File(profile, rel))); }
+            catch (IOException e) { Log.w(TAG, "Cannot seed profile identity", e); }
         }
     }
 
-    /**
-     * Makes the container's folder at "point" a link to "target". A real folder found there is
-     * the container's own: it is set aside at "stashed" (rename, same file system) for restoreLocal.
-     */
-    private static void linkPoint(File point, File target, File stashed) {
-        Path p = point.toPath();
-        Path t = Paths.get(target.getAbsolutePath());
-        try {
-            if (Files.isSymbolicLink(p)) {
-                if (Files.readSymbolicLink(p).equals(t)) return;
-                Files.delete(p);
-            }
-            else if (Files.exists(p, LinkOption.NOFOLLOW_LINKS)) {
-                if (Files.isDirectory(p, LinkOption.NOFOLLOW_LINKS)) {
-                    if (!setAside(point, stashed)) {
-                        Log.e(TAG, "Could not set " + point + " aside, not linking it");
-                        return;
-                    }
-                }
-                else {
-                    Files.delete(p);
-                }
-            }
-            File parent = point.getParentFile();
-            if (parent != null && !parent.isDirectory()) parent.mkdirs();
-            Files.createSymbolicLink(p, t);
-        }
-        catch (IOException e) {
-            Log.e(TAG, "Could not link " + point + " -> " + target, e);
-            if (!Files.exists(p, LinkOption.NOFOLLOW_LINKS)) point.mkdirs();
-        }
-    }
-
-    /** Moves the container's folder to the stash (merging, newer wins, if one is there already). */
-    private static boolean setAside(File point, File stashed) {
-        if (!stashed.exists()) {
-            File parent = stashed.getParentFile();
-            if (parent != null && !parent.isDirectory()) parent.mkdirs();
-            try {
-                Files.move(point.toPath(), stashed.toPath());
-                return true;
-            }
-            catch (IOException e) {
-                Log.w(TAG, "Rename " + point + " -> " + stashed + " failed, copying", e);
-            }
-        }
-        return copyMerge(point, stashed) && FileUtils.delete(point);
-    }
-
-    /** Mode off: the links go away and the container gets its own folders back from the stash. */
-    private static void restoreLocal(File users, File stash) {
+    private static void restoreLocal(File users, File stash) throws IOException {
+        IOException failure = null;
         for (String[] link : LINKS) {
-            File point = new File(users, link[0]);
-            File stashed = new File(stash, link[0]);
-            Path p = point.toPath();
-            if (Files.isSymbolicLink(p)) {
-                try {
-                    Files.delete(p);
-                }
-                catch (IOException e) {
-                    Log.w(TAG, "Could not remove link " + point, e);
-                    continue;
-                }
-            }
-            if (!Files.exists(stashed.toPath(), LinkOption.NOFOLLOW_LINKS)) {
-                if (!point.isDirectory()) point.mkdirs();
-                continue;
-            }
-            boolean restored = false;
-            if (!Files.exists(p, LinkOption.NOFOLLOW_LINKS)) {
-                try {
-                    Files.move(stashed.toPath(), p);
-                    restored = true;
-                }
-                catch (IOException e) {
-                    Log.w(TAG, "Rename " + stashed + " -> " + point + " failed, copying", e);
-                }
-            }
-            if (!restored && copyMerge(stashed, point)) FileUtils.delete(stashed);
-        }
-    }
-
-    /**
-     * Copies src into dst, keeping whichever copy of a file is newer. Links inside src are not
-     * followed. Returns false if any file could not be copied.
-     */
-    private static boolean copyMerge(File src, File dst) {
-        if (!dst.isDirectory() && !dst.mkdirs()) return false;
-        File[] children = src.listFiles();
-        if (children == null) return src.isDirectory();
-        boolean ok = true;
-        for (File child : children) {
-            Path cp = child.toPath();
-            if (Files.isSymbolicLink(cp)) continue;
-            File out = new File(dst, child.getName());
-            if (child.isDirectory()) {
-                ok &= copyMerge(child, out);
-            }
-            else if (child.isFile()) {
-                if (out.isFile() && out.lastModified() >= child.lastModified()) continue;
-                try {
-                    Files.copy(cp, out.toPath(), StandardCopyOption.REPLACE_EXISTING);
-                    out.setLastModified(child.lastModified());
-                }
-                catch (IOException e) {
-                    Log.w(TAG, "Could not copy " + child + " -> " + out, e);
-                    ok = false;
-                }
+            try { selectFolder(path(new File(users, link[0])), path(new File(stash, link[0])), null); }
+            catch (IOException e) {
+                if (failure == null) failure = e;
+                else failure.addSuppressed(e);
             }
         }
-        return ok;
-    }
-
-    /** Recreates the folder skeleton of the container's own folder (folders only) inside the profile. */
-    private static void mirrorDirs(File src, File dst, int depth) {
-        if (depth > MIRROR_MAX_DEPTH) return;
-        File[] children = src.listFiles();
-        if (children == null) return;
-        for (File child : children) {
-            if (Files.isSymbolicLink(child.toPath()) || !child.isDirectory()) continue;
-            File out = new File(dst, child.getName());
-            if (!out.isDirectory() && !out.mkdirs()) continue;
-            mirrorDirs(child, out, depth + 1);
-        }
+        if (failure != null) throw failure;
     }
 }

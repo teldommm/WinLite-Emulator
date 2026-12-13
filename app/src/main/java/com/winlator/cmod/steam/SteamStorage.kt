@@ -1,5 +1,7 @@
 package com.winlator.cmod.steam
 
+import com.winlator.cmod.core.NativeLibraryIndex
+import com.winlator.cmod.core.FileUtils
 import android.content.Context
 import org.json.JSONObject
 import java.io.File
@@ -39,6 +41,14 @@ object SteamStorage {
         ?: File(context.filesDir, "steam-library/common/${SteamCatalog.installName(info)}").canonicalFile
     fun installationRoot(context: Context, info: JSONObject): File = info.optString("winliteInstallRoot").takeIf { it.isNotBlank() }?.let(::File)?.canonicalFile
         ?: File(context.filesDir, "steam-library/common").canonicalFile
+    internal fun inUse(context: Context, target: File, exclude: Int? = null): Boolean {
+        var shared = false
+        NativeLibraryIndex.installed(context.filesDir, true) { id, data ->
+            if (id != exclude && directory(context, JSONObject(data)) == target) shared = true
+        }
+        return shared
+    }
+
     fun removePending(context: Context, id: Int, name: String) {
         check(id > 0 && name.isNotBlank()) { "Invalid paused Steam download" }
         val record = File(context.filesDir, "steam-library/$id.json")
@@ -49,17 +59,8 @@ object SteamStorage {
         val targetDir = File(root, name).canonicalFile
         check(targetDir.parentFile == root && targetDir != root) { "Unsafe Steam download directory" }
         check(!java.nio.file.Files.isSymbolicLink(File(root, name).toPath())) { "Unsafe download symlink" }
-        val installedRecords = File(context.filesDir, "steam-library").listFiles().orEmpty().filter {
-            it.isFile && it.extension == "json" && it.nameWithoutExtension.toIntOrNull() != null
-        }
-        check(installedRecords.none { file ->
-            runCatching { directory(context, JSONObject(file.readText())) == targetDir }.getOrDefault(false)
-        }) { "Another installed Steam game uses this directory" }
-        if (targetDir.exists()) {
-            java.nio.file.Files.walk(targetDir.toPath()).use { stream ->
-                stream.sorted(java.util.Comparator.reverseOrder()).forEach { java.nio.file.Files.delete(it) }
-            }
-        }
+        check(!inUse(context, targetDir)) { "Another installed Steam game uses this directory" }
+        if (targetDir.exists()) check(FileUtils.delete(targetDir)) { "Cannot remove paused download" }
         prefs.edit().remove("pending-root-$id").apply()
     }
 

@@ -19,8 +19,6 @@ import android.widget.FrameLayout;
 
 import androidx.preference.PreferenceManager;
 
-import java.util.HashSet;
-import java.util.Set;
 
 import com.winlator.cmod.R;
 import com.winlator.cmod.core.AppUtils;
@@ -87,7 +85,7 @@ public class TouchpadView extends View {
 
     // Pointers currently held by on-screen controls (InputControlsView keeps this in sync):
     // those fingers never count as trackpad / touchscreen fingers.
-    private final Set<Integer> pointerIdsToIgnore = new HashSet<>();
+    private int ignoredPointerMask;
 
     // Trackpad: hold one finger still ~1 s = right click.
     private static final long LONG_PRESS_RIGHT_CLICK_MS = 1000;
@@ -361,7 +359,7 @@ public class TouchpadView extends View {
         int pointerId = event.getPointerId(actionIndex);
         int actionMasked = event.getActionMasked();
         if (actionMasked != MotionEvent.ACTION_MOVE && actionMasked != MotionEvent.ACTION_CANCEL
-                && (pointerId >= MAX_FINGERS || pointerIdsToIgnore.contains(pointerId))) return true;
+                && (pointerId >= MAX_FINGERS || ignoresPointer(pointerId))) return true;
 
         switch (actionMasked) {
             case MotionEvent.ACTION_DOWN:
@@ -385,7 +383,7 @@ public class TouchpadView extends View {
                 } else {
                     for (byte i = 0; i < MAX_FINGERS; i++) {
                         if (fingers[i] != null) {
-                            if (pointerIdsToIgnore.contains((int) i)) {
+                            if (ignoresPointer((int) i)) {
                                 // Taken by an on-screen control after all: drop it quietly.
                                 releasePointerButtonLeft(fingers[i]);
                                 releasePointerButtonRight(fingers[i]);
@@ -450,7 +448,7 @@ public class TouchpadView extends View {
         switch (action) {
             case MotionEvent.ACTION_DOWN:
             case MotionEvent.ACTION_POINTER_DOWN: {
-                if (event.isFromSource(InputDevice.SOURCE_MOUSE) || pointerIdsToIgnore.contains(pointerId)) break;
+                if (event.isFromSource(InputDevice.SOURCE_MOUSE) || ignoresPointer(pointerId)) break;
                 if (tsPrimaryId == -1) {
                     tsPrimaryId = pointerId;
                     tsSecondaryId = -1;
@@ -465,7 +463,7 @@ public class TouchpadView extends View {
                 break;
             }
             case MotionEvent.ACTION_MOVE: {
-                if (tsPrimaryId == -1 || pointerIdsToIgnore.contains(tsPrimaryId)) break;
+                if (tsPrimaryId == -1 || ignoresPointer(tsPrimaryId)) break;
                 if (tsSecondaryId != -1) {
                     float midY = touchscreenMidY(event);
                     if (Float.isNaN(midY)) break;
@@ -912,8 +910,7 @@ public class TouchpadView extends View {
     }
 
 
-    public float[] computeDeltaPoint(float lastX, float lastY, float x, float y) {
-        final float[] result = {0, 0};
+    public void computeDeltaPoint(float lastX, float lastY, float x, float y, float[] result) {
 
         XForm.transformPoint(xform, lastX, lastY, result);
         lastX = result[0];
@@ -925,7 +922,6 @@ public class TouchpadView extends View {
 
         result[0] = x - lastX;
         result[1] = y - lastY;
-        return result;
     }
 
     private StateListDrawable createTransparentBg() {
@@ -959,9 +955,12 @@ public class TouchpadView extends View {
         return tapToClickEnabled;
     }
 
-    public void setPointerIdsToIgnore(Set<Integer> ids) {
-        pointerIdsToIgnore.clear();
-        pointerIdsToIgnore.addAll(ids);
+    public void setIgnoredPointerMask(int mask) {
+        ignoredPointerMask = mask;
+    }
+
+    private boolean ignoresPointer(int id) {
+        return id >= 0 && id < 32 && (ignoredPointerMask & (1 << id)) != 0;
     }
 
     // Releases every button this view may be holding and forgets all fingers.

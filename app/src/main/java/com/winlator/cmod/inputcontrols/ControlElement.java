@@ -113,6 +113,7 @@ public class ControlElement {
     // and a per-frame tick eases it back to centre once the finger stops without lifting.
     public static final float TRACKPAD_FULL_SPEED_DP = 300f;
     private static final float TRACKPAD_STILL_S = 0.03f;
+    private final float[] deltaPoint = new float[2];
     private final float[] trackpadState = new float[4];
     private long trackpadLastMoveMs;
     private long trackpadLastTickMs;
@@ -289,11 +290,8 @@ public class ControlElement {
         );
     }
 
-    // Second-pass touch-down used by InputControlsView only when no element took the pointer
-    // by its own bounds — so buttons sitting inside a stick's zone always win.
-    public boolean handleDynamicZoneTouchDown(int pointerId, float x, float y) {
+    public boolean pressDynamicStick(int pointerId, float x, float y) {
         if (!isDynamicStick() || currentPointerId != -1 || inputControlsView.isEditMode()) return false;
-        if (!getDynamicZone().contains(x, y)) return false;
         currentPointerId = pointerId;
         moveAnchorTo(x, y);
         return handleTouchMove(pointerId, x, y);
@@ -1385,7 +1383,7 @@ public class ControlElement {
 
             if (type == Type.TRACKPAD) {
                 if (currentPosition == null) currentPosition = new PointF();
-                float[] deltaPoint = touchpadView.computeDeltaPoint(currentPosition.x, currentPosition.y, x, y);
+                touchpadView.computeDeltaPoint(currentPosition.x, currentPosition.y, x, y, deltaPoint);
                 deltaX = deltaPoint[0];
                 deltaY = deltaPoint[1];
                 rawDx = x - currentPosition.x;

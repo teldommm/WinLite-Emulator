@@ -87,9 +87,10 @@ ProcessRuntime& processRuntime() {
     return instance;
 }
 
-void ProcessRuntime::begin(std::string token) {
+void ProcessRuntime::begin(std::string token, std::string cache) {
     std::lock_guard lock(guard);
     ++generation;
+    cacheDirectory = std::move(cache);
     marker = token.empty() ? "" : "WINLITE_GUEST_SESSION="+token;
     launcher = {};
     known.clear();
@@ -186,6 +187,11 @@ bool ProcessRuntime::running(int proc) {
     if (!known.empty()) refresh(proc,false);
     if (known.empty()) refresh(proc,true);
     return !known.empty();
+}
+
+std::string ProcessRuntime::pipelineDirectory(uint64_t expected) {
+    std::lock_guard lock(guard);
+    return generation == expected ? cacheDirectory : std::string{};
 }
 
 uint64_t ProcessRuntime::session() {

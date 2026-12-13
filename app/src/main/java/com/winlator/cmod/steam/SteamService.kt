@@ -486,7 +486,6 @@ object SteamSession {
         check(session === s && signedIn && !gameActive && !closing) { "Steam session changed while preparing the download" }
         val dir = SteamStorage.download(context, id, name)
         SteamGoldberg.restore(dir)
-        SteamGoldberg.invalidate(dir)
         val token = Any()
         activeDownload = token
         downloadMeter = null
@@ -544,7 +543,7 @@ object SteamSession {
                                     val record = SteamStorage.record(info, dir, branch, language)
                                     record.put("winliteInstalledDepots", SteamCatalog.installedManifestList(previous, depots, installed, actual))
                                     SteamInstallRecord.write(context.filesDir, id, record)
-                                    dir.walkTopDown().filter { it.isFile && it.name.endsWith(".winlite-original") }.forEach { it.delete() }
+                                    SteamGoldberg.clearBackups(dir)
                                     if (depots.any { it.dlcAppId != 0 && it !in installed }) {
                                         installError = uiStr(R.string.steam_dlc_incomplete)
                                     }

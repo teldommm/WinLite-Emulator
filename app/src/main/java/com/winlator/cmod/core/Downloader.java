@@ -1,13 +1,9 @@
 package com.winlator.cmod.core;
 
 import java.io.File;
-import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -111,7 +107,6 @@ public final class Downloader {
         }
     }
 
-    private static final int BUFFER_SIZE = 64 * 1024;
 
     // Long read timeout for slow mirrors, no overall call timeout so big archives can finish.
     private static final OkHttpClient CLIENT = new OkHttpClient.Builder()
@@ -229,109 +224,62 @@ public final class Downloader {
         if (parts == null || parts.isEmpty()) throw new DownloadException(Reason.INVALID_URL, "Nothing to download");
         Options opts = options != null ? options : new Options();
 
-        long total = opts.expectedSize;
-        if (total <= 0) {
-            long sum = 0;
-            boolean known = true;
-            for (Part part : parts) {
-                if (part.size <= 0) known = false;
-                else sum += part.size;
-            }
-            total = known ? sum : 0;
-        }
-
-        MessageDigest digest = null;
-        if (opts.sha256 != null) {
-            try {
-                digest = MessageDigest.getInstance("SHA-256");
-            } catch (NoSuchAlgorithmException e) {
-                throw new DownloadException(Reason.IO, "SHA-256 is not available on this device", 0, e);
-            }
-        }
-
-        File tmp = new File(dest.getPath() + ".part");
-        File parent = tmp.getParentFile();
-        if (parent != null && !parent.isDirectory() && !parent.mkdirs()) {
+        File parent = dest.getAbsoluteFile().getParentFile();
+        if (parent == null || (!parent.isDirectory() && !parent.mkdirs() && !parent.isDirectory()))
             throw new DownloadException(Reason.IO, "Unable to write to storage");
-        }
 
-        boolean ok = false;
-        try {
-            long written = 0;
-            int lastPercent = -2;
-            report(opts.progress, total > 0 ? 0 : -1);
-            OutputStream fileOut;
-            try {
-                fileOut = new FileOutputStream(tmp);
-            } catch (IOException e) {
-                throw new DownloadException(Reason.IO, "Unable to write to storage", 0, e);
+        try (Transfer transfer = new Transfer(parts, opts)) {
+            long[] sizes = new long[parts.size()];
+            for (int i = 0; i < sizes.length; i++) sizes[i] = parts.get(i).size;
+            int result = transfer.save(NativeFiles.path(dest), sizes, opts.expectedSize,
+                    opts.sha256 == null ? null : opts.sha256.getBytes(StandardCharsets.UTF_8));
+            switch (result) {
+                case 0: report(opts.progress, 100); return;
+                case 1: throw new DownloadException(Reason.CANCELED, "Canceled");
+                case 2: throw new DownloadException(Reason.SIZE_MISMATCH, "The downloaded file has the wrong size");
+                case 3: throw new DownloadException(Reason.HASH_MISMATCH, "The file failed the SHA-256 integrity check");
+                default: throw new DownloadException(Reason.IO, "Unable to save the downloaded file");
             }
-            try (OutputStream out = fileOut) {
-                for (Part part : parts) {
-                    Request request = buildRequest(part.url);
-                    long partWritten = 0;
-                    try (Response response = CLIENT.newCall(request).execute()) {
-                        checkStatus(response);
-                        ResponseBody body = response.body();
-                        if (body == null) throw new DownloadException(Reason.BAD_RESPONSE, "The server sent an empty response");
-                        long knownTotal = total > 0 ? total : 0;
-                        long partDeclared = body.contentLength();
-                        if (knownTotal == 0 && parts.size() == 1 && partDeclared > 0) knownTotal = partDeclared;
-
-                        byte[] buffer = new byte[BUFFER_SIZE];
-                        try (InputStream in = body.byteStream()) {
-                            int read;
-                            while ((read = in.read(buffer)) != -1) {
-                                if (opts.cancel != null && opts.cancel.get()) {
-                                    throw new DownloadException(Reason.CANCELED, "Canceled");
-                                }
-                                try {
-                                    out.write(buffer, 0, read);
-                                } catch (IOException e) {
-                                    throw new DownloadException(Reason.IO, "Unable to write to storage", 0, e);
-                                }
-                                if (digest != null) digest.update(buffer, 0, read);
-                                written += read;
-                                partWritten += read;
-                                if (opts.progress != null) {
-                                    int percent = knownTotal > 0 ? (int) Math.min(100, written * 100 / knownTotal) : -1;
-                                    if (percent != lastPercent) {
-                                        lastPercent = percent;
-                                        opts.progress.onProgress(percent);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    if (part.size > 0 && partWritten != part.size) {
-                        throw new DownloadException(Reason.SIZE_MISMATCH,
-                                "The downloaded file has the wrong size (expected " + part.size + " bytes, got " + partWritten + ")");
-                    }
-                }
-            } catch (DownloadException e) {
-                throw e;
-            } catch (IOException e) {
-                throw network(e);
-            }
-
-            if (opts.expectedSize > 0 && written != opts.expectedSize) {
-                throw new DownloadException(Reason.SIZE_MISMATCH,
-                        "The downloaded file has the wrong size (expected " + opts.expectedSize + " bytes, got " + written + ")");
-            }
-            if (digest != null && !toHex(digest.digest()).equals(opts.sha256)) {
-                throw new DownloadException(Reason.HASH_MISMATCH, "The file failed the SHA-256 integrity check");
-            }
-
-            if (dest.exists() && !dest.delete()) throw new DownloadException(Reason.IO, "Unable to replace the existing file");
-            if (!tmp.renameTo(dest)) throw new DownloadException(Reason.IO, "Unable to save the downloaded file");
-            ok = true;
-            report(opts.progress, 100);
-        } finally {
-            if (!ok) tmp.delete();
+        } catch (DownloadException e) {
+            throw e;
+        } catch (IOException e) {
+            throw network(e);
         }
     }
 
-    // ------------------------------------------------------------------ helpers
+    // One synchronous JNI call owns the output. Java owns at most one HTTP response,
+    // including when a callback throws or the native transfer is cancelled.
+    private static final class Transfer implements AutoCloseable {
+        static { System.loadLibrary("winlite_files"); }
+        private final List<Part> parts;
+        private final Options options;
+        private Response response;
+
+        Transfer(List<Part> parts, Options options) {
+            this.parts = parts;
+            this.options = options;
+        }
+
+        private native int save(byte[] file, long[] sizes, long total, byte[] hash) throws IOException;
+
+        private InputStream open(int index) throws IOException {
+            close();
+            response = CLIENT.newCall(buildRequest(parts.get(index).url)).execute();
+            checkStatus(response);
+            ResponseBody body = response.body();
+            if (body == null) throw new DownloadException(Reason.BAD_RESPONSE, "The server sent an empty response");
+            return body.byteStream();
+        }
+
+        private long length() { return response.body().contentLength(); }
+        private boolean canceled() { return options.cancel != null && options.cancel.get(); }
+        private void progress(int value) { report(options.progress, value); }
+
+        @Override public void close() {
+            if (response != null) response.close();
+            response = null;
+        }
+    }
 
     private static void report(Progress progress, int percent) {
         if (progress != null) progress.onProgress(percent);
@@ -361,11 +309,5 @@ public final class Downloader {
         String text = "Network error";
         if (detail != null && !detail.isEmpty()) text += " (" + (detail.length() > 80 ? detail.substring(0, 80) : detail) + ")";
         return new DownloadException(Reason.NETWORK, text, 0, e);
-    }
-
-    private static String toHex(byte[] hash) {
-        StringBuilder hex = new StringBuilder(hash.length * 2);
-        for (byte value : hash) hex.append(String.format(Locale.ROOT, "%02x", value & 0xff));
-        return hex.toString();
     }
 }

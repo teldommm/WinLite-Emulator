@@ -2,6 +2,7 @@ package com.winlator.cmod.components
 
 import android.util.Log
 import com.winlator.cmod.core.FileUtils
+import com.winlator.cmod.core.Sha256Util
 import com.winlator.cmod.components.offline.PrefixPlacer
 import com.winlator.cmod.components.offline.RegValue
 import com.winlator.cmod.components.offline.WineRegistryFile
@@ -9,7 +10,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 import java.util.Locale
 
 /**
@@ -107,7 +107,7 @@ object ComponentUndo {
             val fresh = beforeWrite(target)
             try {
                 // Keep the journal entry even for identical bytes: another component may own them.
-                PrefixPlacer.placeOne(file, prefix, rel)
+                PrefixPlacer.placeResolved(file, target)
             } catch (e: Exception) {
                 if (fresh) forget(target)
                 throw e
@@ -126,12 +126,7 @@ object ComponentUndo {
         private fun keep(target: File): String {
             val id = nextBackup(json)
             val copy = File(dir, "backup/$id")
-            copy.parentFile?.mkdirs()
-            try {
-                Files.createLink(copy.toPath(), target.toPath())
-            } catch (e: Exception) {
-                check(FileUtils.copy(target, copy)) { "Cannot back up $target" }
-            }
+            PrefixPlacer.backup(target.absolutePath.toByteArray(), copy.absolutePath.toByteArray())
             return id
         }
 
@@ -235,6 +230,7 @@ object ComponentUndo {
         // Components that went in after this one: they may have changed the same things since.
         val later = all(root).filter { it.optString("name") != name && it.optLong("seq") > seq }.sortedBy { it.optLong("seq") }
         val handed = LinkedHashSet<JSONObject>()
+        val obsolete = ArrayList<File>()
         val files = json.optJSONObject("files") ?: JSONObject()
         val registry = json.optJSONObject("registry") ?: JSONObject()
         val total = (files.length() + registry.length()).coerceAtLeast(1)
@@ -245,7 +241,7 @@ object ComponentUndo {
             val entry = files.getJSONObject(rel)
             val heir = later.firstOrNull { it.optJSONObject("files")?.has(rel) == true }
             if (heir != null) {
-                handFile(root, dir, entry, heir, rel)
+                handFile(root, dir, entry, heir, rel, obsolete)
                 handed += heir
             } else if (!restoreFile(dir, wine, rel, entry)) left++
             if (++done % 25 == 0) onProgress(done.toFloat() / total)
@@ -314,6 +310,7 @@ object ComponentUndo {
             }
         }
         for (h in handed) write(File(dirOf(root, h.optString("name")), JOURNAL), h.toString(1))
+        obsolete.forEach { it.delete() }
         check(FileUtils.delete(dir)) { "Could not remove journal for $name" }
         onProgress(1f)
 
@@ -323,67 +320,47 @@ object ComponentUndo {
     }
 
     /** A later component also wrote [rel]: its journal gets this one's original (or none, when this one added it). */
-    private fun handFile(root: File, dir: File, entry: JSONObject, heir: JSONObject, rel: String) {
+    // Keep both journals recoverable until the successor journal is published.
+    private fun handFile(root: File, dir: File, entry: JSONObject, heir: JSONObject, rel: String,
+                         obsolete: MutableList<File>) {
         val heirDir = dirOf(root, heir.optString("name"))
         val theirs = heir.getJSONObject("files").getJSONObject(rel)
-        theirs.optString("backup").takeIf { it.isNotEmpty() }?.let { File(heirDir, "backup/$it").delete() }
+        theirs.optString("backup").takeIf { it.isNotEmpty() }?.let {
+            require(it.all { c -> c in '0'..'9' })
+            obsolete += File(heirDir, "backup/$it")
+        }
         theirs.remove("backup")
         theirs.remove("link")
         entry.optString("backup").takeIf { it.isNotEmpty() }?.let { id ->
+            require(id.all { c -> c in '0'..'9' })
             val from = File(dir, "backup/$id")
-            if (from.isFile) {
-                val next = nextBackup(heir)
-                val to = File(heirDir, "backup/$next")
-                to.parentFile?.mkdirs()
-                Files.move(from.toPath(), to.toPath(), StandardCopyOption.REPLACE_EXISTING)
-                theirs.put("backup", next)
-            }
+            val next = nextBackup(heir)
+            val to = File(heirDir, "backup/$next")
+            PrefixPlacer.backup(from.absolutePath.toByteArray(), to.absolutePath.toByteArray())
+            theirs.put("backup", next)
         }
         if (entry.has("link")) theirs.put("link", entry.getString("link"))
     }
 
     /** Puts [rel] back as it was; false when it changed since and is left as it is. */
     private fun restoreFile(dir: File, wine: File, rel: String, entry: JSONObject): Boolean {
-        val f = File(wine, rel)
-        val path = f.toPath()
-        val link = Files.isSymbolicLink(path)
-        val size = if (!link && f.isFile) f.length() else -1L
-        if (entry.has("size")) {
-            val want = entry.getLong("size")
-            if (size != want || size >= 0 && entry.has("sha256") && fileHash(f) != entry.getString("sha256")) return false
-            if (!entry.has("sha256") && size >= 0 && entry.has("mtime") && f.lastModified() / 1000 != entry.getLong("mtime")) return false
+        require(rel.split('/').none { it.isEmpty() || it == "." || it == ".." })
+        val backup = entry.optString("backup").takeIf { it.isNotEmpty() }?.let {
+            require(it.all { c -> c in '0'..'9' })
+            File(dir, "backup/$it").absolutePath.toByteArray()
         }
-        val backup = entry.optString("backup").takeIf { it.isNotEmpty() }?.let { File(dir, "backup/$it") }
-        when {
-            backup != null && backup.isFile -> {
-                f.parentFile?.mkdirs()
-                Files.move(backup.toPath(), path, StandardCopyOption.REPLACE_EXISTING)
-            }
-            entry.has("link") -> {
-                f.parentFile?.mkdirs()
-                check(FileUtils.symlink(entry.getString("link"), f.absolutePath)) { "Cannot restore link $rel" }
-            }
-            // The original's copy went missing: what is there now stays.
-            backup != null -> return false
-            !link -> Files.deleteIfExists(path)
-        }
-        return true
-    }
-
-    // ---- helpers ----------------------------------------------------------------------------------
-
-    private fun fileHash(file: File): String {
-        val digest = java.security.MessageDigest.getInstance("SHA-256")
-        file.inputStream().use { input ->
-            val buffer = ByteArray(65536)
-            while (true) { val n = input.read(buffer); if (n < 0) break; digest.update(buffer, 0, n) }
-        }
-        return digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
+        return PrefixPlacer.rollback(
+            File(wine, rel).absolutePath.toByteArray(), backup,
+            entry.optString("link").takeIf { it.isNotEmpty() }?.toByteArray(),
+            if (entry.has("size")) entry.getLong("size") else -2L,
+            if (entry.has("sha256")) entry.getString("sha256").toByteArray() else null,
+            entry.optLong("mtime", -1L)
+        )
     }
 
     private fun stamp(entry: JSONObject, f: File) {
         if (!Files.isSymbolicLink(f.toPath()) && f.isFile) {
-            entry.put("size", f.length()).put("mtime", f.lastModified() / 1000).put("sha256", fileHash(f))
+            entry.put("size", f.length()).put("mtime", f.lastModified() / 1000).put("sha256", Sha256Util.fileHash(f))
         } else {
             entry.put("size", -1L)
             entry.remove("mtime")

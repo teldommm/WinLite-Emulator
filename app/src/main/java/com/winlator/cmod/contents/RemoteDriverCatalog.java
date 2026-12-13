@@ -23,7 +23,6 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
-import java.security.MessageDigest;
 import java.text.ParseException;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
@@ -264,14 +263,7 @@ public final class RemoteDriverCatalog {
     }
 
     private static String sha256Hex(String value) {
-        try {
-            byte[] hash = MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8));
-            StringBuilder hex = new StringBuilder(hash.length * 2);
-            for (byte b : hash) hex.append(String.format(Locale.ROOT, "%02x", b & 0xff));
-            return hex.toString();
-        } catch (java.security.NoSuchAlgorithmException e) {
-            return Integer.toHexString(value.hashCode());
-        }
+        return com.winlator.cmod.core.Sha256Util.hex(value.getBytes(StandardCharsets.UTF_8));
     }
 
     // GitHub answers errors (rate limit, unknown repository) with an object that has a "message".

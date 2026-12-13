@@ -1,68 +1,34 @@
 package com.winlator.cmod.components.offline;
 
-import com.winlator.cmod.core.FileUtils;
 import java.io.File;
 import java.io.IOException;
-import java.nio.file.Files;
-import java.util.Locale;
+import static java.nio.charset.StandardCharsets.UTF_8;
 
-/**
- * Puts a component's files into a container's Wine prefix. Windows names ignore case and the
- * Android filesystem does not, so each folder and file is matched to the one the prefix already
- * has whatever its case ("Program Files (x86)", "system32"). A file is written beside its target
- * and renamed over it: over one of Wine's builtin DLLs that is a symbolic link into the Wine
- * install, this swaps the link for our file instead of writing through it.
- */
+/** Wine prefix names use Windows case matching. Install replaces a final link without following it. */
 public final class PrefixPlacer {
-    private PrefixPlacer() {
+    static { System.loadLibrary("winlite_files"); }
+    private PrefixPlacer() {}
+
+    private static byte[] path(File file) { return file.getAbsolutePath().getBytes(UTF_8); }
+    private static boolean sameName(byte[] a, byte[] b) {
+        return new String(a, UTF_8).equalsIgnoreCase(new String(b, UTF_8));
     }
 
-    /** Where [rel] (forward slashes) lands under [prefix]: its folders and the file as the prefix already spells them. */
+    private static native byte[] resolvePath(byte[] root, byte[] relative) throws IOException;
+    private static native boolean install(byte[] source, byte[] target) throws IOException;
+    public static native void backup(byte[] source, byte[] target) throws IOException;
+    public static native boolean rollback(byte[] target, byte[] backup, byte[] link,
+            long size, byte[] sha256, long mtime) throws IOException;
+
     public static File resolve(File prefix, String rel) throws IOException {
-        String[] parts = rel.split("/");
-        File folder = prefix;
-        for (int i = 0; i < parts.length - 1; i++) {
-            if (parts[i].isEmpty() || parts[i].equals(".") || parts[i].equals("..")) throw new IOException("bad path " + rel);
-            folder = spelled(folder, parts[i]);
-        }
-        String name = parts[parts.length - 1];
-        if (name.isEmpty() || name.equals("..")) throw new IOException("bad path " + rel);
-        File target = existing(folder, name);
-        return target != null ? target : new File(folder, name);
+        return new File(new String(resolvePath(path(prefix), rel.getBytes(UTF_8)), UTF_8));
     }
 
-    /** Puts [src] at [rel] (forward slashes) under [prefix]; false when an identical file is already there. */
     public static boolean placeOne(File src, File prefix, String rel) throws IOException {
-        File target = resolve(prefix, rel);
-        File folder = target.getParentFile();
-        if (!folder.isDirectory() && !folder.mkdirs()) throw new IOException("could not make " + folder);
-        if (!Files.isSymbolicLink(target.toPath()) && target.isFile() && target.length() == src.length() && FileUtils.contentEquals(src, target)) {
-            return false;
-        }
-        if (!FileUtils.copy(src, target)) throw new IOException("Cannot place " + target);
-        return true;
+        return placeResolved(src, resolve(prefix, rel));
     }
 
-    /** [parent]/[name] as the prefix spells it when a folder by that name exists in any case. */
-    static File spelled(File parent, String name) {
-        File exact = new File(parent, name);
-        if (exact.isDirectory()) return exact;
-        File[] all = parent.listFiles();
-        if (all != null) {
-            String lower = name.toLowerCase(Locale.ROOT);
-            for (File f : all) if (f.isDirectory() && f.getName().toLowerCase(Locale.ROOT).equals(lower)) return f;
-        }
-        return exact;
-    }
-
-    /** The file called [name] in [folder] whatever its case (a dangling Wine symlink counts), or null. */
-    static File existing(File folder, String name) {
-        File exact = new File(folder, name);
-        if (exact.exists() || Files.isSymbolicLink(exact.toPath())) return exact;
-        File[] all = folder.listFiles();
-        if (all == null) return null;
-        String lower = name.toLowerCase(Locale.ROOT);
-        for (File f : all) if (f.getName().toLowerCase(Locale.ROOT).equals(lower) && !f.isDirectory()) return f;
-        return null;
+    public static boolean placeResolved(File src, File target) throws IOException {
+        return install(path(src), path(target));
     }
 }

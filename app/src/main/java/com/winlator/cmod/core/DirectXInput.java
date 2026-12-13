@@ -12,8 +12,6 @@ import org.json.JSONObject;
 import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.util.HashMap;
 
 public final class DirectXInput {
@@ -33,11 +31,9 @@ public final class DirectXInput {
     private static final class Assets {
         private final Context context;
         private final HashMap<String, String> checksums = new HashMap<>();
-        private final MessageDigest digest;
 
-        Assets(Context context) throws NoSuchAlgorithmException {
+        Assets(Context context) {
             this.context = context;
-            digest = MessageDigest.getInstance("SHA-256");
         }
 
         private byte[] verified(String name) throws IOException, JSONException {
@@ -53,12 +49,8 @@ public final class DirectXInput {
             byte[] data = FileUtils.read(context, ASSETS + name);
             if (expected == null || expected.length() != 64 || data == null)
                 throw new IOException("Missing XInput asset or checksum for " + name);
-            byte[] hash = digest.digest(data);
-            for (int i = 0; i < hash.length; i++) {
-                if (Character.digit(expected.charAt(2*i), 16) != ((hash[i] & 255) >>> 4)
-                        || Character.digit(expected.charAt(2*i+1), 16) != (hash[i] & 15))
-                    throw new IOException("Invalid XInput checksum for " + name);
-            }
+            if (!Sha256Util.verify(data, expected.getBytes(StandardCharsets.US_ASCII)))
+                throw new IOException("Invalid XInput checksum for " + name);
             return data;
         }
     }
@@ -88,7 +80,7 @@ public final class DirectXInput {
                     + new String(suffix, StandardCharsets.UTF_8));
             env.put(DirectXInputSlots.ENV_SLOTS, slots.environmentValue());
             return slots;
-        } catch (IOException | JSONException | LinkageError | SecurityException | NoSuchAlgorithmException error) {
+        } catch (IOException | JSONException | LinkageError | SecurityException error) {
             if (slots != null) slots.close();
             // The installation batch has rolled back. Disable a previous managed
             // installation as well, since this launch has no live slot session.

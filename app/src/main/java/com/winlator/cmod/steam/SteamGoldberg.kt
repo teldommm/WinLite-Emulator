@@ -6,6 +6,11 @@ import java.io.File
 
 /** Optional Goldberg regular mode. Never modifies an original without keeping a backup. */
 object SteamGoldberg {
+    init { System.loadLibrary("winlite_files") }
+    private external fun findApis(root: ByteArray): ByteArray
+    private external fun restoreApis(root: ByteArray, cleanup: Boolean)
+    private external fun prepareApi(target: ByteArray, bundle: ByteArray, id: Int)
+
     private fun root(context: Context) = File(context.filesDir, "steam-components/goldberg")
     // Goldberg "regular" steam_api DLLs (x86 + x64) ship inside the APK: assets/winlitesteam/bionic/goldberg.tzst.
     private const val ASSET = "winlitesteam/bionic/goldberg.tzst"
@@ -32,23 +37,26 @@ object SteamGoldberg {
         }
     }
     private val dllIndex = java.util.concurrent.ConcurrentHashMap<String, List<File>>()
-    fun invalidate(game: File) { dllIndex.remove(game.canonicalPath) }
+    private fun invalidate(game: File) { dllIndex.remove(game.canonicalPath) }
     private fun apiDlls(game: File): List<File> {
         val root = game.canonicalFile
         return dllIndex.getOrPut(root.path) {
-            root.walkTopDown().onEnter { it.canonicalFile.toPath().startsWith(root.toPath()) }
-                .filter { it.isFile && it.canonicalFile.toPath().startsWith(root.toPath()) }
-                .map { if (it.name.endsWith(".winlite-original")) File(it.parentFile, it.name.removeSuffix(".winlite-original")) else it }
-                .filter { it.name.lowercase() in setOf("steam_api.dll", "steam_api64.dll") }.distinctBy { it.path }.toList()
+            findApis(root.path.toByteArray()).decodeToString().split('\u0000')
+                .filter { it.isNotEmpty() }.map { File(it) }
         }
     }
     fun settingsDirectories(game: File) = apiDlls(game).map { File(it.parentFile, "steam_settings") }.distinct()
-    fun restore(game: File) {
-        apiDlls(game).forEach { target ->
-            File(target.parentFile, target.name + ".winlite-original").takeIf { it.isFile }?.copyTo(target, true)
-        }
+    @Synchronized fun restore(game: File) {
+        invalidate(game)
+        restoreApis(game.canonicalPath.toByteArray(), false)
     }
-    @JvmOverloads fun prepare(context: Context, game: File, id: Int, progress: ((String, Long, Long) -> Unit)? = null) {
+
+    @Synchronized fun clearBackups(game: File) {
+        invalidate(game)
+        restoreApis(game.canonicalPath.toByteArray(), true)
+    }
+
+    @Synchronized @JvmOverloads fun prepare(context: Context, game: File, id: Int, progress: ((String, Long, Long) -> Unit)? = null) {
         // Rescan: the game may have been downloaded or updated since the DLL index was last built.
         invalidate(game)
         val dlls = apiDlls(game).filter { it.isFile }
@@ -61,12 +69,7 @@ object SteamGoldberg {
         }
         ensureInstalled(context, progress)
         progress?.invoke("prepare", 0L, 0L)
-        dlls.forEach { dll ->
-            val backup = File(dll.parentFile, dll.name + ".winlite-original")
-            if (!backup.exists()) dll.copyTo(backup)
-            val arch = if (dll.name.equals("steam_api64.dll", true)) "x64" else "x86"
-            File(root(context), "regular/$arch/${dll.name.lowercase()}").copyTo(dll, true)
-            File(dll.parentFile, "steam_appid.txt").writeText(id.toString())
-        }
+        val bundle = root(context).canonicalPath.toByteArray()
+        dlls.forEach { prepareApi(it.path.toByteArray(), bundle, id) }
     }
 }

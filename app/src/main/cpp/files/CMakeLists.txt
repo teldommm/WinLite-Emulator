@@ -39,6 +39,7 @@ foreach(opt NLS DOC TOOL_XZ TOOL_XZDEC TOOL_LZMADEC TOOL_LZMAINFO TOOL_SCRIPTS A
 endforeach()
 set(XZ_THREADS no CACHE STRING "Single-threaded xz")
 add_subdirectory("${xz_src}" xz EXCLUDE_FROM_ALL)
+target_sources(liblzma PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/sha_bridge.c")
 
 # Use the in-tree codec targets, without host library discovery during cross compilation.
 foreach(opt OPENSSL LIBB2 LZ4 LZO LZMA ZSTD ZLIB BZip2 LIBXML2 EXPAT PCREPOSIX PCRE2POSIX
@@ -51,7 +52,9 @@ target_compile_definitions(archive_static PRIVATE HAVE_ZLIB_H=1 HAVE_LIBZ=1 HAVE
 target_include_directories(archive_static PRIVATE "${zstd_src}/lib" "${xz_src}/src/liblzma/api")
 target_link_libraries(archive_static libzstd_static liblzma z)
 
-add_library(winlite_files SHARED filesystem.cpp index.cpp tar.cpp zip.cpp registry.cpp pe.cpp link.cpp bitmap.cpp library.cpp steam_cloud.cpp ../ludashix11/base/owned_descriptor.cpp)
+add_library(winlite_files SHARED
+    integrity.cpp download.cpp component.cpp steam_files.cpp
+    filesystem.cpp index.cpp tar.cpp zip.cpp registry.cpp pe.cpp link.cpp bitmap.cpp library.cpp steam_cloud.cpp ../ludashix11/base/owned_descriptor.cpp)
 target_include_directories(winlite_files PRIVATE ../ludashix11)
 target_compile_features(winlite_files PRIVATE cxx_std_20)
 target_compile_options(winlite_files PRIVATE -Wall -Wextra -Werror)

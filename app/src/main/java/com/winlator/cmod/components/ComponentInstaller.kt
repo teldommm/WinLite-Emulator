@@ -3,7 +3,6 @@ package com.winlator.cmod.components
 import android.content.Context
 import android.util.Log
 import com.winlator.cmod.components.offline.RegValue
-import com.winlator.cmod.components.offline.WineRegistryFile
 import com.winlator.cmod.container.Container
 import com.winlator.cmod.core.ContainerSessionGate
 import java.io.File
@@ -66,23 +65,16 @@ object ComponentInstaller {
 
                 // Inside the journal, so removing the component restores the overrides too.
                 onStage("registry")
-                if (entry.overrides.isNotEmpty()) {
-                    val user = WineRegistryFile(File(wine, "user.reg"))
-                    for (name in entry.overrides) {
-                        user.apply(RegValue("HKCU", DLL_OVERRIDES, name, "sz", TYPE_NATIVE))
-                        journal.claimRegistry("HKCU", DLL_OVERRIDES, name)
-                    }
-                    user.save()
-                }
+                journal.commitRegistry(entry.overrides.map {
+                    RegValue("HKCU", DLL_OVERRIDES, it, "sz", TYPE_NATIVE)
+                })
             } catch (e: Exception) {
-                journal.close()
+                runCatching { journal.close() }.onFailure { e.addSuppressed(it) }
                 if (!reinstalling) {
                     runCatching { ComponentUndo.revert(container.rootDir, component.id) }
                         .onFailure { e.addSuppressed(it) }
                 }
                 throw e
-            } finally {
-                journal.close()
             }
             onProgress(1f)
             prefs(context).edit().putStringSet(prefKey(container), installedIds(context, container) + component.id).apply()

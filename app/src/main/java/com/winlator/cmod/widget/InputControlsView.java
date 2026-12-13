@@ -49,7 +49,7 @@ import com.winlator.cmod.inputcontrols.ExternalController;
 import com.winlator.cmod.inputcontrols.ExternalControllerBinding;
 import com.winlator.cmod.inputcontrols.GamepadState;
 import com.winlator.cmod.math.Mathf;
-import com.winlator.cmod.math.MotionAccumulator;
+import com.winlator.cmod.math.NativeInput;
 import com.winlator.cmod.ui.inputcontrols.EditorCanvasColors;
 import com.winlator.cmod.winhandler.MouseEventFlags;
 import com.winlator.cmod.winhandler.WinHandler;
@@ -63,9 +63,6 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicLong;
 
 public class InputControlsView extends View {
     public static final float DEFAULT_OVERLAY_OPACITY = 0.85f;
@@ -153,25 +150,9 @@ public class InputControlsView extends View {
     private XServer xServer;
     private final android.util.SparseArray<Bitmap> icons = new android.util.SparseArray<>();
     // ---------- Stick mouse (MOUSE_MOVE bindings on sticks, D-pads, buttons, gamepads) ----------
-    // Full deflection at 100% Cursor Speed = 600 px/s (the old 10 px per 60 Hz tick), now scaled
-    // by the real frame time so the speed no longer depends on how often the loop runs.
-    private static final float STICK_MOUSE_PIXELS_PER_SECOND = 600f;
-    // Response curve applied after the radial dead zone: 1 = linear, 2 = quadratic. 1.5 keeps the
-    // top end close to the old linear feel while giving much finer control near the centre.
     public static final float STICK_MOUSE_CURVE = 1.5f;
-    // Longest frame gap fed into one step, so a stall (GC, app switch) can't fling the cursor.
-    private static final float STICK_MOUSE_MAX_DT = 0.05f;
-
-    private static final int MOUSE_DIR_UP = 1, MOUSE_DIR_RIGHT = 2, MOUSE_DIR_DOWN = 4, MOUSE_DIR_LEFT = 8;
-    // Digital sources (buttons, key-style D-pad presses): one bit per held direction, so
-    // releasing LEFT while RIGHT is still held no longer stops the cursor.
-    private final AtomicInteger mouseHeldDirs = new AtomicInteger();
-    // Per-axis analog sources that still come through handleInputEvent with an offset
-    // (on-screen D-pad element, gamepad triggers): packed (x, y).
-    private final AtomicLong mouseLegacyAnalog = new AtomicLong(packMouse(0, 0));
-    // 2D analog sources (on-screen sticks, gamepad sticks/hats), already shaped, keyed by source:
-    // several can be active at once and releasing one doesn't cancel the others.
-    private final Map<Object, Long> mouseAnalogSources = new ConcurrentHashMap<>();
+    private final java.util.ArrayList<Object> mouseSources = new java.util.ArrayList<>();
+    private long mouseRuntime;
     // External gamepad: last side of each stick/hat axis, per controller id (main thread only).
     private final Map<String, byte[]> joystickAxisSides = new java.util.HashMap<>();
     // External gamepad: whether each analog trigger's binding is currently pressed (L2, R2).
@@ -182,11 +163,12 @@ public class InputControlsView extends View {
     private final Object mouseMoveLock = new Object();
     private HandlerThread mouseMoveThread;
     private Handler mouseMoveHandler;
-    private final AtomicBoolean mouseMoveRunning = new AtomicBoolean();
-    // Only touched on mouseMoveThread.
-    private Choreographer mouseMoveChoreographer;
-    private long mouseMoveLastFrameNanos;
-    private final MotionAccumulator mouseMoveMotion = new MotionAccumulator();
+    private boolean mouseMoveRunning;
+    private final Runnable startMouseFrames = () -> {
+        synchronized (mouseMoveLock) {
+            if (isMouseLooper()) Choreographer.getInstance().postFrameCallback(this.mouseMoveFrame);
+        }
+    };
     private final Choreographer.FrameCallback mouseMoveFrame = this::onMouseMoveFrame;
     private boolean showTouchscreenControls = true;
 
@@ -743,41 +725,20 @@ public class InputControlsView extends View {
 
     // ---------- Stick mouse loop ----------
 
-    private static long packMouse(float x, float y) {
-        return ((long) Float.floatToRawIntBits(x) << 32) | (Float.floatToRawIntBits(y) & 0xFFFFFFFFL);
+    private static long direction(Binding b) {
+        if (b == Binding.MOUSE_MOVE_UP) return 1;
+        if (b == Binding.MOUSE_MOVE_RIGHT) return 2;
+        if (b == Binding.MOUSE_MOVE_DOWN) return 4;
+        if (b == Binding.MOUSE_MOVE_LEFT) return 8;
+        return 0;
     }
 
-    private static float unpackMouseX(long v) {
-        return Float.intBitsToFloat((int) (v >>> 32));
+    public static int mouseDirectionX(Binding b) {
+        return b == Binding.MOUSE_MOVE_LEFT ? -1 : b == Binding.MOUSE_MOVE_RIGHT ? 1 : 0;
     }
 
-    private static float unpackMouseY(long v) {
-        return Float.intBitsToFloat((int) v);
-    }
-
-    /**
-     * Radial dead zone + rescale + response curve for a stick vector in [-1, 1]². Output starts
-     * at 0 right at the edge of the dead zone (it used to jump straight to 0.15) and keeps the
-     * input direction; full deflection still maps to 1. Returns {x, y}.
-     */
-    public static float[] shapeStickMouse(float x, float y) {
-        float magnitude = (float) Math.sqrt(x * x + y * y);
-        float deadZone = ControlElement.STICK_DEAD_ZONE;
-        if (magnitude <= deadZone) return new float[]{0f, 0f};
-        float t = (Math.min(magnitude, 1f) - deadZone) / (1f - deadZone);
-        float scale = (float) Math.pow(t, STICK_MOUSE_CURVE) / magnitude;
-        return new float[]{x * scale, y * scale};
-    }
-
-    /** Unit direction of a MOUSE_MOVE binding: {dx, dy}. */
-    public static int[] mouseMoveDirection(Binding binding) {
-        switch (binding) {
-            case MOUSE_MOVE_LEFT:  return new int[]{-1, 0};
-            case MOUSE_MOVE_RIGHT: return new int[]{1, 0};
-            case MOUSE_MOVE_UP:    return new int[]{0, -1};
-            case MOUSE_MOVE_DOWN:  return new int[]{0, 1};
-            default:               return new int[]{0, 0};
-        }
+    public static int mouseDirectionY(Binding b) {
+        return b == Binding.MOUSE_MOVE_UP ? -1 : b == Binding.MOUSE_MOVE_DOWN ? 1 : 0;
     }
 
     /**
@@ -785,132 +746,97 @@ public class InputControlsView extends View {
      * summed, so e.g. two sticks or a stick and a gamepad don't cancel each other on release.
      */
     public void setStickMouse(Object source, float x, float y) {
-        if (x == 0f && y == 0f) mouseAnalogSources.remove(source);
-        else {
-            mouseAnalogSources.put(source, packMouse(x, y));
-            wakeMouseMove();
-        }
+        updateMouse(source, x, y, 0, 0, 0, 0, 0);
     }
 
-    private void setMouseHeld(int dirBit, boolean held) {
-        if (held) {
-            mouseHeldDirs.getAndUpdate(v -> v | dirBit);
-            wakeMouseMove();
-        }
-        else mouseHeldDirs.getAndUpdate(v -> v & ~dirBit);
-    }
-
-    private void setMouseLegacyAxis(boolean horizontal, float value) {
-        long prev, next;
-        do {
-            prev = mouseLegacyAnalog.get();
-            next = horizontal ? packMouse(value, unpackMouseY(prev)) : packMouse(unpackMouseX(prev), value);
-        } while (!mouseLegacyAnalog.compareAndSet(prev, next));
-        if (value != 0f) wakeMouseMove();
-    }
-
-    private void clearStickMouseSources() {
-        mouseHeldDirs.set(0);
-        mouseLegacyAnalog.set(packMouse(0, 0));
-        mouseAnalogSources.clear();
-    }
-
-    /** Current combined stick-mouse vector, each axis clamped to [-1, 1]. */
-    private float[] currentStickMouse() {
-        int held = mouseHeldDirs.get();
-        float x = ((held & MOUSE_DIR_RIGHT) != 0 ? 1 : 0) - ((held & MOUSE_DIR_LEFT) != 0 ? 1 : 0);
-        float y = ((held & MOUSE_DIR_DOWN) != 0 ? 1 : 0) - ((held & MOUSE_DIR_UP) != 0 ? 1 : 0);
-        long legacy = mouseLegacyAnalog.get();
-        x += unpackMouseX(legacy);
-        y += unpackMouseY(legacy);
-        for (Long v : mouseAnalogSources.values()) {
-            x += unpackMouseX(v);
-            y += unpackMouseY(v);
-        }
-        return new float[]{Mathf.clamp(x, -1, 1), Mathf.clamp(y, -1, 1)};
-    }
-
-    private void wakeMouseMove() {
-        if (!mouseMoveRunning.compareAndSet(false, true)) return;
-        Handler handler;
+    private void updateMouse(Object source, float x, float y, long keys,
+                             float rx, float ry, float hx, float hy) {
         synchronized (mouseMoveLock) {
+            if (!isAttachedToWindow()) return;
+            int index = mouseSources.indexOf(source);
+            boolean added = index < 0;
+            if (added && keys == 0 && x == 0 && y == 0) return;
+            if (mouseRuntime == 0) {
+                mouseRuntime = NativeInput.openMouse();
+                if (mouseRuntime == 0) throw new OutOfMemoryError("Stick mouse");
+            }
+            if (added) index = mouseSources.size();
+            boolean active = NativeInput.mouseSource(mouseRuntime, index, x, y, keys, rx, ry,
+                    hx, hy, ControlElement.STICK_DEAD_ZONE, STICK_MOUSE_CURVE);
+            if (!active) {
+                if (!added) mouseSources.remove(index);
+                if (mouseSources.isEmpty()) return;
+            } else if (added) mouseSources.add(source);
+            // Releasing an opposing source can restart a previously idle cursor.
+            if (mouseMoveRunning) return;
             if (mouseMoveThread == null) {
                 mouseMoveThread = new HandlerThread("StickMouse", android.os.Process.THREAD_PRIORITY_DISPLAY);
                 mouseMoveThread.start();
                 mouseMoveHandler = new Handler(mouseMoveThread.getLooper());
             }
-            handler = mouseMoveHandler;
+            mouseMoveRunning = mouseMoveHandler.post(startMouseFrames);
         }
-        handler.post(() -> {
-            // Thread-local: always this looper's instance (the thread is recreated after detach).
-            mouseMoveChoreographer = Choreographer.getInstance();
-            mouseMoveLastFrameNanos = 0;
-            mouseMoveMotion.reset();
-            mouseMoveChoreographer.postFrameCallback(mouseMoveFrame);
-        });
+    }
+
+    private boolean isMouseLooper() {
+        return mouseMoveHandler != null && Looper.myLooper() == mouseMoveHandler.getLooper();
+    }
+
+    private void clearStickMouseSources() {
+        synchronized (mouseMoveLock) {
+            mouseSources.clear();
+            if (mouseRuntime != 0) NativeInput.closeMouse(mouseRuntime);
+            mouseRuntime = 0;
+        }
     }
 
     private void stopMouseMoveThread() {
-        clearStickMouseSources();
         synchronized (mouseMoveLock) {
-            if (mouseMoveThread != null) {
-                mouseMoveThread.quitSafely();
-                mouseMoveThread = null;
-                mouseMoveHandler = null;
-            }
+            clearStickMouseSources();
+            if (mouseMoveThread != null) mouseMoveThread.quitSafely();
+            mouseMoveThread = null;
+            mouseMoveHandler = null;
+            mouseMoveRunning = false;
         }
-        // The old looper is gone; the next wake starts a fresh thread and Choreographer.
-        mouseMoveRunning.set(false);
     }
 
     private void onMouseMoveFrame(long frameTimeNanos) {
-        float[] v = currentStickMouse();
-        if (v[0] == 0f && v[1] == 0f) {
-            // Idle: stop re-posting. Re-check after clearing the flag so an input that arrived in
-            // between (and saw the loop as still running) isn't lost.
-            mouseMoveRunning.set(false);
-            v = currentStickMouse();
-            if ((v[0] == 0f && v[1] == 0f) || !mouseMoveRunning.compareAndSet(false, true)) {
-                mouseMoveMotion.reset();
-                mouseMoveLastFrameNanos = 0;
+        long motion;
+        synchronized (mouseMoveLock) {
+            if (!isMouseLooper()) return;
+            TouchpadView tp = touchpadView;
+            motion = NativeInput.mouseFrame(mouseRuntime, frameTimeNanos,
+                    tp != null ? tp.getSensitivity() : 1.0f);
+            if (motion == Long.MIN_VALUE) {
+                mouseMoveRunning = false;
                 return;
             }
+            Choreographer.getInstance().postFrameCallback(mouseMoveFrame);
         }
-        mouseMoveChoreographer.postFrameCallback(mouseMoveFrame);
-
-        float dt = mouseMoveLastFrameNanos == 0 ? 1f / 60f : (frameTimeNanos - mouseMoveLastFrameNanos) / 1e9f;
-        mouseMoveLastFrameNanos = frameTimeNanos;
-        if (dt <= 0f) return;
-        dt = Math.min(dt, STICK_MOUSE_MAX_DT);
-
-        // Stick / D-pad / button / gamepad mouse moves follow the global Cursor Speed (the in-game
-        // sidebar slider), same as the touch area. Read every frame, so the slider applies live.
-        TouchpadView tp = touchpadView;
-        float speed = tp != null ? tp.getSensitivity() : 1.0f;
-        float step = speed * STICK_MOUSE_PIXELS_PER_SECOND * dt;
-        mouseMoveMotion.add(v[0] * step, v[1] * step);
-        int dx = mouseMoveMotion.x();
-        int dy = mouseMoveMotion.y();
         XServer server = xServer;
-        if ((dx == 0 && dy == 0) || server == null) return;
+        if (motion == 0 || server == null) return;
+        int dx = (int) (motion >> 32), dy = (int) motion;
         if (server.isRelativeMouseMovement()) {
             WinHandler winHandler = server.getWinHandler();
             if (winHandler != null) winHandler.mouseEvent(MouseEventFlags.MOVE, dx, dy, 0);
-        }
-        else server.injectPointerMoveDelta(dx, dy);
+        } else server.injectPointerMoveDelta(dx, dy);
     }
 
+    private static final int[] JOYSTICK_AXES = {
+            MotionEvent.AXIS_X, MotionEvent.AXIS_Y, MotionEvent.AXIS_Z, MotionEvent.AXIS_RZ,
+            MotionEvent.AXIS_HAT_X, MotionEvent.AXIS_HAT_Y
+    };
+    private final float[] joystickValues = new float[JOYSTICK_AXES.length];
+
     private void processJoystickInput(ExternalController controller) {
-        final int[] axes = {
-                MotionEvent.AXIS_X, MotionEvent.AXIS_Y,
-                MotionEvent.AXIS_Z, MotionEvent.AXIS_RZ,
-                MotionEvent.AXIS_HAT_X, MotionEvent.AXIS_HAT_Y
-        };
-        final float[] values = {
-                controller.state.thumbLX, controller.state.thumbLY,
-                controller.state.thumbRX, controller.state.thumbRY,
-                controller.state.getDPadX(), controller.state.getDPadY()
-        };
+        final int[] axes = JOYSTICK_AXES;
+        final float[] values = joystickValues;
+        values[0] = controller.state.thumbLX;
+        values[1] = controller.state.thumbLY;
+        values[2] = controller.state.thumbRX;
+        values[3] = controller.state.thumbRY;
+        values[4] = controller.state.getDPadX();
+        values[5] = controller.state.getDPadY();
 
         // MOUSE_MOVE bindings on a stick or hat are handled per pair as one 2D vector (radial
         // dead zone + curve, direction taken from the binding), not per axis below.
@@ -961,35 +887,15 @@ public class InputControlsView extends View {
     }
 
     private void processJoystickMouse(ExternalController controller, int[] axes, float[] values) {
-        boolean any = false;
-        float outX = 0f, outY = 0f;
-        for (int p = 0; p + 1 < axes.length; p += 2) {
-            Binding xNeg = axisBinding(controller, axes[p], -1), xPos = axisBinding(controller, axes[p], 1);
-            Binding yNeg = axisBinding(controller, axes[p + 1], -1), yPos = axisBinding(controller, axes[p + 1], 1);
-            boolean xMouse = (xNeg != null && xNeg.isMouseMove()) || (xPos != null && xPos.isMouseMove());
-            boolean yMouse = (yNeg != null && yNeg.isMouseMove()) || (yPos != null && yPos.isMouseMove());
-            if (!xMouse && !yMouse) continue;
-            any = true;
-
-            float vx = xMouse ? values[p] : 0f;
-            float vy = yMouse ? values[p + 1] : 0f;
-            // The hat is digital (-1/0/1): no dead zone or curve, and diagonals stay (1, 1).
-            float[] shaped = axes[p] == MotionEvent.AXIS_HAT_X ? new float[]{vx, vy} : shapeStickMouse(vx, vy);
-
-            for (int a = 0; a < 2; a++) {
-                float c = shaped[a];
-                if (c == 0f) continue;
-                Binding b = a == 0 ? (c > 0 ? xPos : xNeg) : (c > 0 ? yPos : yNeg);
-                if (b == null || !b.isMouseMove()) continue;
-                int[] dir = mouseMoveDirection(b);
-                float m = Math.abs(c);
-                outX += dir[0] * m;
-                outY += dir[1] * m;
-            }
+        long keys = 0;
+        for (int i = 0; i < axes.length; i++) {
+            long sides = direction(axisBinding(controller, axes[i], -1))
+                    | (direction(axisBinding(controller, axes[i], 1)) << 4);
+            keys |= sides << (8 * i);
         }
-        Object key = "gamepad:" + controller.getId();
-        if (any) setStickMouse(key, Mathf.clamp(outX, -1, 1), Mathf.clamp(outY, -1, 1));
-        else mouseAnalogSources.remove(key);
+        if (keys == 0) setStickMouse(controller.getId(), 0, 0);
+        else updateMouse(controller.getId(), values[0], values[1], keys,
+                values[2], values[3], values[4], values[5]);
     }
 
     private void processTriggerInput(ExternalController controller, float value, int keyCode, int index) {
@@ -1003,7 +909,13 @@ public class InputControlsView extends View {
             triggerBindingPressed.put(controller.getId(), pressed);
         }
         boolean isPressed = value > ControlElement.STICK_DEAD_ZONE;
-        boolean analog = binding.isGamepad() || binding.isMouseMove();
+        if (binding.isMouseMove()) {
+            float magnitude = isPressed ? value : 0f;
+            setStickMouse(controllerBinding, mouseDirectionX(binding) * magnitude, mouseDirectionY(binding) * magnitude);
+            pressed[index] = isPressed;
+            return;
+        }
+        boolean analog = binding.isGamepad();
         if (isPressed) {
             if (analog || !pressed[index]) handleInputEvent(controller, binding, true, value, false);
         }
@@ -1024,8 +936,16 @@ public class InputControlsView extends View {
         processJoystickInput(controller);
     }
 
-    /** Releases everything a controller's stick / trigger bindings hold (device disconnected). */
+    private final android.util.ArrayMap<ExternalController, android.util.SparseArray<Binding>>
+            heldBindings = new android.util.ArrayMap<>();
+
+    /** Release digital bindings too, even if the device disappears before ACTION_UP. */
     public void releaseExternalController(ExternalController controller) {
+        android.util.SparseArray<Binding> held = heldBindings.remove(controller);
+        if (held != null) {
+            for (int i = 0; i < held.size(); i++)
+                handleInputEvent(controller, held.valueAt(i), false, 0, false);
+        }
         byte[] sides = joystickAxisSides.remove(controller.getId());
         if (sides != null) {
             final int[] axes = {
@@ -1045,10 +965,11 @@ public class InputControlsView extends View {
             for (int i = 0; i < 2; i++) {
                 if (!triggers[i]) continue;
                 ExternalControllerBinding b = controller.getControllerBinding(keyCodes[i]);
-                if (b != null) handleInputEvent(controller, b.getBinding(), false, 0, false);
+                if (b != null && b.getBinding().isMouseMove()) setStickMouse(b, 0, 0);
+                else if (b != null) handleInputEvent(controller, b.getBinding(), false, 0, false);
             }
         }
-        mouseAnalogSources.remove("gamepad:" + controller.getId());
+        setStickMouse(controller.getId(), 0, 0);
     }
 
 
@@ -1274,9 +1195,17 @@ public class InputControlsView extends View {
                     int action = event.getAction();
 
                     if (action == KeyEvent.ACTION_DOWN) {
+                        android.util.SparseArray<Binding> held = heldBindings.get(controller);
+                        if (held == null) {
+                            held = new android.util.SparseArray<>();
+                            heldBindings.put(controller, held);
+                        }
+                        held.put(keyCode, controllerBinding.getBinding());
                         handleInputEvent(controller, controllerBinding.getBinding(), true);
                     }
                     else if (action == KeyEvent.ACTION_UP) {
+                        android.util.SparseArray<Binding> held = heldBindings.get(controller);
+                        if (held != null) held.remove(keyCode);
                         handleInputEvent(controller, controllerBinding.getBinding(), false);
                     }
                     return true;
@@ -1423,22 +1352,8 @@ public class InputControlsView extends View {
         }
         else {
             if (binding.isMouseMove()) {
-                boolean horizontal = binding == Binding.MOUSE_MOVE_LEFT || binding == Binding.MOUSE_MOVE_RIGHT;
-                int dirBit = binding == Binding.MOUSE_MOVE_UP ? MOUSE_DIR_UP
-                        : binding == Binding.MOUSE_MOVE_RIGHT ? MOUSE_DIR_RIGHT
-                        : binding == Binding.MOUSE_MOVE_DOWN ? MOUSE_DIR_DOWN : MOUSE_DIR_LEFT;
-                if (!isActionDown) {
-                    setMouseHeld(dirBit, false);
-                    setMouseLegacyAxis(horizontal, 0f);
-                }
-                else if (offset == 0) setMouseHeld(dirBit, true);
-                else {
-                    // Analog per-axis source: magnitude from the offset, direction from the
-                    // binding (it used to follow the offset's sign, so a binding mapped against
-                    // the axis moved the cursor the wrong way).
-                    int[] dir = mouseMoveDirection(binding);
-                    setMouseLegacyAxis(horizontal, Math.min(Math.abs(offset), 1f) * (horizontal ? dir[0] : dir[1]));
-                }
+                float magnitude = !isActionDown ? 0f : offset == 0 ? 1f : Math.min(Math.abs(offset), 1f);
+                setStickMouse(binding, mouseDirectionX(binding) * magnitude, mouseDirectionY(binding) * magnitude);
             }
             else {
                 Pointer.Button pointerButton = binding.getPointerButton();
@@ -1528,6 +1443,18 @@ public class InputControlsView extends View {
             }
         }
         syncCapturedPointers();
+    }
+
+    public void releaseForPause() {
+        if (touchpadView != null) touchpadView.resetInputState();
+        releaseStaleElements();
+        while (!heldBindings.isEmpty()) {
+            ExternalController controller = heldBindings.keyAt(0);
+            releaseExternalController(controller);
+            controller.resetState();
+        }
+        clearStickMouseSources();
+        if (profile != null) profile.getGamepadState().copy(new GamepadState());
     }
 
     private void releaseStaleElements() {

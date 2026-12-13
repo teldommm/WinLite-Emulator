@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import com.winlator.cmod.components.offline.OfflineTools
 import com.winlator.cmod.core.TarCompressorUtils
+import com.winlator.cmod.core.FileUtils
 import org.json.JSONObject
 import java.io.File
 
@@ -44,12 +45,10 @@ object LocalComponents {
         return try {
             if (marker.isFile && marker.readText() == SCHEMA.toString()) return true
             Log.i(TAG, "extracting the component bundle")
-            OfflineTools.deleteTree(root)
+            if (root.exists()) check(FileUtils.delete(root)) { "Could not remove old component cache" }
             check(!root.exists() && root.mkdirs()) { "Could not reset the component cache" }
             cached = null
-            context.assets.open(ASSET).use { input ->
-                tmp.outputStream().use { output -> input.copyTo(output) }
-            }
+            check(FileUtils.copy(context, ASSET, tmp)) { "Could not stage component bundle" }
             if (!TarCompressorUtils.extract(TarCompressorUtils.Type.XZ, tmp, root)) {
                 Log.e(TAG, "bundle extraction failed")
                 false

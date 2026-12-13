@@ -25,11 +25,9 @@ target_include_directories(lsfg_dxbc PRIVATE
 if(NOT ANDROID)
     find_path(lsfg_vulkan_include vulkan/vulkan.h HINTS "$ENV{VULKAN_HEADERS}" REQUIRED)
     target_include_directories(lsfg_dxbc PRIVATE ${lsfg_vulkan_include})
-    file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/android)
-    file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/android/log.h
-        "#define ANDROID_LOG_INFO 4\n#define ANDROID_LOG_WARN 5\n#define ANDROID_LOG_ERROR 6\nstatic inline int __android_log_print(int p, const char* t, const char* f, ...) { return 0; }\n")
-    add_library(lsfg_import_test SHARED ${lsfg_dir}/lsfg_dll.c)
-    target_compile_definitions(lsfg_import_test PRIVATE LSFG_DXBC_TRANSLATION=1)
-    target_include_directories(lsfg_import_test PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
-    target_link_libraries(lsfg_import_test PRIVATE lsfg_dxbc)
+    add_library(lsfg_import_test STATIC ${lsfg_dir}/lsfg_dll.cpp
+        ../ludashix11/base/owned_descriptor.cpp)
+    target_compile_features(lsfg_import_test PUBLIC cxx_std_20)
+    target_include_directories(lsfg_import_test PUBLIC .. ../ludashix11 ${lsfg_dir})
+    target_link_libraries(lsfg_import_test PUBLIC lsfg_dxbc)
 endif()

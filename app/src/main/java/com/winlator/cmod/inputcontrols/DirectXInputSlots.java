@@ -13,23 +13,18 @@ public final class DirectXInputSlots implements AutoCloseable {
     private static final int SLOT_COUNT = 4;
 
     private final File directory;
-    private final long[] handles = new long[SLOT_COUNT];
+    private long session;
 
     public static DirectXInputSlots open(File tmpDir) throws IOException {
         System.loadLibrary("winlator");
         Files.createDirectories(tmpDir.toPath());
         File directory = Files.createTempDirectory(tmpDir.toPath(), "winlite-xinput-").toFile();
         DirectXInputSlots slots = new DirectXInputSlots(directory);
-        boolean ready = false;
         try {
-            for (int i = 0; i < SLOT_COUNT; i++) {
-                slots.handles[i] = nativeOpen(slots.path(i).getAbsolutePath(), i);
-                if (slots.handles[i] == 0) throw new IOException("Cannot open XInput slot " + i);
-            }
-            ready = true;
+            slots.session = nativeOpen(directory.getAbsolutePath().getBytes(java.nio.charset.StandardCharsets.UTF_8));
             return slots;
         } finally {
-            if (!ready) slots.close();
+            if (slots.session == 0) directory.delete();
         }
     }
 
@@ -46,27 +41,17 @@ public final class DirectXInputSlots implements AutoCloseable {
         return paths.toString();
     }
 
-    public synchronized void publish(int slot, int buttons, int lx, int ly, int rx, int ry,
-                                     int lt, int rt, int hatX, int hatY) {
-        long handle = handles[slot];
-        if (handle != 0) nativePublish(handle, true, buttons, lx, ly, rx, ry, lt, rt, hatX, hatY);
-    }
-
-    public synchronized void setConnected(int slot, boolean connected) {
-        long handle = handles[slot];
-        if (handle != 0) nativePublish(handle, connected, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    // The writer holds this monitor across JNI, excluding close/munmap.
+    long handleLocked() {
+        assert Thread.holdsLock(this);
+        return session;
     }
 
     @Override
     public synchronized void close() {
-        for (int i = 0; i < SLOT_COUNT; i++) {
-            if (handles[i] != 0) {
-                nativeClose(handles[i]);
-                handles[i] = 0;
-            }
-            File path = path(i);
-            if (!path.delete() && path.exists()) Log.w(TAG, "Cannot remove " + path);
-        }
+        if (session == 0) return;
+        nativeClose(session);
+        session = 0;
         if (!directory.delete() && directory.exists()) Log.w(TAG, "Cannot remove " + directory);
     }
 
@@ -74,8 +59,6 @@ public final class DirectXInputSlots implements AutoCloseable {
         return new File(directory, "pad" + slot);
     }
 
-    private static native long nativeOpen(String path, int slot);
-    private static native void nativePublish(long handle, boolean connected, int buttons,
-                                             int lx, int ly, int rx, int ry, int lt, int rt, int hatX, int hatY);
-    private static native void nativeClose(long handle);
+    private static native long nativeOpen(byte[] directory) throws IOException;
+    private static native void nativeClose(long session);
 }

@@ -89,9 +89,9 @@ import com.winlator.cmod.inputcontrols.ControlsProfile;
 import com.winlator.cmod.inputcontrols.ExternalController;
 import com.winlator.cmod.inputcontrols.InputControlsManager;
 import com.winlator.cmod.math.Mathf;
+import com.winlator.cmod.math.MotionAccumulator;
 import com.winlator.cmod.math.XForm;
 import com.winlator.cmod.midi.MidiHandler;
-import com.winlator.cmod.midi.MidiManager;
 import com.winlator.cmod.ui.GraphicsPanelCallbacks;
 import com.winlator.cmod.ui.LsfgPanelState;
 import com.winlator.cmod.lsfg.LosslessScaling;
@@ -154,7 +154,6 @@ import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileReader;
 import java.io.IOException;
-import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -165,7 +164,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-import cn.sherlock.com.sun.media.sound.SF2Soundbank;
 import com.winlator.cmod.core.AppDefaults;
 
 public class XServerDisplayActivity extends AppCompatActivity {
@@ -182,7 +180,7 @@ public class XServerDisplayActivity extends AppCompatActivity {
     private XServerRendererView xServerView;
     private InputControlsView inputControlsView;
     private TouchpadView touchpadView;
-    private XEnvironment environment;
+    private volatile XEnvironment environment;
     private DrawerLayout drawerLayout;
     private ContainerManager containerManager;
     protected Container container;
@@ -233,6 +231,7 @@ public class XServerDisplayActivity extends AppCompatActivity {
     // Trackpad elements, mouse-move buttons and a captured physical mouse (nobody plays with
     // both at once). The active profile doesn't multiply it.
     private float globalCursorSpeed = 1.0f;
+    private final float[] capturedPoint = new float[2];
     private final com.winlator.cmod.math.MotionAccumulator capturedMouseMotion = new com.winlator.cmod.math.MotionAccumulator();
     // Touch surface mode (sidebar "Touch Mode"); starts from the shortcut's Touch Mode
     // (stored as simTouchScreen). Sidebar changes last for this session only — the shortcut is never rewritten
@@ -310,6 +309,20 @@ public class XServerDisplayActivity extends AppCompatActivity {
     private ThreadPlacementController threadPlacementController;
     private GameThreadHints gameThreadHints;
     private boolean gameInForeground, threadHintsGuestStarted;
+    private boolean profileMotion;
+    private MotionAccumulator.Profile motionProfile;
+
+    private void startMotionProfile() {
+        if (!profileMotion || !gameInForeground || motionProfile != null || exiting.get()) return;
+        motionProfile = new MotionAccumulator.Profile();
+        motionProfile.start();
+    }
+
+    private void finishMotionProfile() {
+        if (motionProfile == null) return;
+        Log.i("Winlator_NativeX11", motionProfile.finish());
+        motionProfile = null;
+    }
     private EnvVars overrideEnvVars;
 
     @Override
@@ -636,38 +649,12 @@ public class XServerDisplayActivity extends AppCompatActivity {
         // Touch Mode Off: no mouse input at all, from any source (see XServer.setMouseDisabled).
         xServer.setMouseDisabled(isMouseDisabled);
 
-        if (!midiSoundFont.equals("")) {
+        if (!midiSoundFont.isEmpty()) {
+            midiHandler = new MidiHandler();
             try {
-                final InputStream in;
-                if (midiSoundFont.equals(MidiManager.DEFAULT_SF2_FILE)) {
-                    in = getAssets().open(MidiManager.SF2_ASSETS_DIR + "/" + midiSoundFont);
-                } else {
-                    in = null;
-                }
-                MidiManager.OnMidiLoadedCallback callback = new MidiManager.OnMidiLoadedCallback() {
-                    @Override
-                    public void onSuccess(SF2Soundbank soundbank) {
-                        midiHandler = new MidiHandler();
-                        midiHandler.setSoundBank(soundbank);
-                        midiHandler.start();
-                    }
-
-                    @Override
-                    public void onFailed(Exception e) {
-                        if (in != null) {
-                            try {
-                                in.close();
-                            } catch (Exception e2) {
-                            }
-                        }
-                    }
-                };
-                if (midiSoundFont.equals(MidiManager.DEFAULT_SF2_FILE)) {
-                    MidiManager.load(in, callback);
-                } else {
-                    MidiManager.load(new File(MidiManager.getSoundFontDir(this), midiSoundFont), callback);
-                }
-            } catch (Exception e) {
+                midiHandler.start(this, midiSoundFont);
+            } catch (IOException e) {
+                Log.e("XServerDisplayActivity", "Cannot start MIDI", e);
             }
         }
 
@@ -688,7 +675,15 @@ public class XServerDisplayActivity extends AppCompatActivity {
             Executors.newSingleThreadExecutor().execute(() -> {
                 // Before Wine starts: link this game's save profile (Winlator/saves) into the container.
                 SaveProfiles.apply(this, container, shortcut);
-                setupWineSystemFiles();
+                try {
+                    setupWineSystemFiles();
+                } catch (IOException | java.io.UncheckedIOException e) {
+                    Log.e("XServerDisplayActivity", "Cannot prepare Wine system files", e);
+                    runOnUiThread(() -> ThemedAlertHost.requiredInfo(
+                            this, getString(R.string.ui_unable_install_system_files), this::exit
+                    ));
+                    return;
+                }
                 extractGraphicsDriverFiles();
                 // After the prefix is ready (the driver is staged into it), before the
                 // registry names the backend.
@@ -790,15 +785,16 @@ public class XServerDisplayActivity extends AppCompatActivity {
                     rawDx += event.getHistoricalX(h);
                     rawDy += event.getHistoricalY(h);
                 }
-                float[] p = XForm.transformPoint(xform, rawDx, rawDy);
+                float[] p = XForm.transformPoint(xform, rawDx, rawDy, capturedPoint);
+                if (xServer.isRelativeMouseMovement()) {
+                    winHandler.mouseEvent(MouseEventFlags.MOVE, p[0] * globalCursorSpeed, p[1] * globalCursorSpeed, 0);
+                    break;
+                }
                 capturedMouseMotion.add(p[0] * globalCursorSpeed, p[1] * globalCursorSpeed);
                 int dx = capturedMouseMotion.x();
                 int dy = capturedMouseMotion.y();
                 if (dx == 0 && dy == 0) break;
-                if (xServer.isRelativeMouseMovement())
-                    winHandler.mouseEvent(MouseEventFlags.MOVE, dx, dy, 0);
-                else
-                    xServer.injectPointerMoveDelta(dx, dy);
+                xServer.injectPointerMoveDelta(dx, dy);
                 break;
             }
             case MotionEvent.ACTION_SCROLL: {
@@ -824,6 +820,8 @@ public class XServerDisplayActivity extends AppCompatActivity {
     public void onResume() {
         super.onResume();
         gameInForeground = true;
+        startMotionProfile();
+        if (winHandler != null && !isPaused && !controlsEditorFroze && !exiting.get()) winHandler.setPaused(false);
 
         if (environment != null) xServerView.onResume();
         if (environment != null) startThreadPlacement();
@@ -832,6 +830,7 @@ public class XServerDisplayActivity extends AppCompatActivity {
         // Thaw only what onPause() froze, and never a game the player paused by hand.
         if (backgroundSuspended && !isPaused) resumeGame();
         backgroundSuspended = false;
+        syncTaskManagerPolling();
         startThreadHints();
         restoreGamePointerCapture();
 
@@ -842,7 +841,10 @@ public class XServerDisplayActivity extends AppCompatActivity {
 
     @Override
     public void onPause() {
+        capturedMouseMotion.reset();
+        if (winHandler != null) winHandler.setPaused(true);
         gameInForeground = false;
+        finishMotionProfile();
         stopThreadHints();
         if (taskManagerSidebar != null) taskManagerSidebar.stop();
         stopThreadPlacement(false);
@@ -869,6 +871,7 @@ public class XServerDisplayActivity extends AppCompatActivity {
     // process + audio (XEnvironment), every Wine process, and the controller rumble (a frozen
     // game can't send its own rumble "stop").
     private void suspendGame() {
+        if (winHandler != null) winHandler.setPaused(true);
         stopThreadHints();
         if (environment != null) environment.onPause();
         ProcessHelper.pauseAllWineProcesses();
@@ -876,6 +879,7 @@ public class XServerDisplayActivity extends AppCompatActivity {
     }
 
     private void resumeGame() {
+        if (gameInForeground && !exiting.get() && winHandler != null) winHandler.setPaused(false);
         if (environment != null) environment.onResume();
         ProcessHelper.resumeAllWineProcesses();
         startThreadHints();
@@ -1013,6 +1017,8 @@ public class XServerDisplayActivity extends AppCompatActivity {
     }
 
     private void finishExitAfterSteam(View shutdownOverlay) {
+        if (wineRequestHandler != null) wineRequestHandler.stop();
+        if (winHandler != null) winHandler.stop();
         if (xServerView != null) {
             xServerView.forceCleanup();
         }
@@ -1026,35 +1032,10 @@ public class XServerDisplayActivity extends AppCompatActivity {
 
         if (environment != null)
             environment.stopEnvironmentComponents();
-        if (winHandler != null)
-            winHandler.stop();
-        if (wineRequestHandler != null)
-            wineRequestHandler.stop();
         boolean externalLaunch = launchedByExternalFrontend();
         Executors.newSingleThreadExecutor().execute(() -> {
 
-            // A SIGSTOPped process (paused by hand, or still frozen from the background) never
-            // acts on SIGTERM until it is continued: exiting from the pause menu used to wait out
-            // the whole 1.5 s and then SIGKILL Wine, with no chance to shut down cleanly.
-            ProcessHelper.resumeAllWineProcesses();
-            ProcessHelper.terminateAllWineProcesses();
-
-            long start = System.currentTimeMillis();
-            while (!ProcessHelper.listRunningWineProcesses().isEmpty()) {
-                long elapsed = System.currentTimeMillis() - start;
-                if (elapsed >= 1500) {
-
-                    for (String pid : ProcessHelper.listRunningWineProcesses()) {
-                        ProcessHelper.killProcess(Integer.parseInt(pid));
-                    }
-                    break;
-                }
-                try {
-                    Thread.sleep(50);
-                } catch (InterruptedException ignored) {
-                    break;
-                }
-            }
+            ProcessHelper.shutdownWine();
             // Wine is stopped by now, so the save files are no longer being written.
             // The game's registry keys go to its save profile first, so a backup includes them.
             SaveRegistry.finishSession(this);
@@ -1094,9 +1075,14 @@ public class XServerDisplayActivity extends AppCompatActivity {
 
     @Override
     protected void onDestroy() {
+        // Normal exit owns teardown after Steam has flushed its pending saves.
+        boolean interrupted = exiting.compareAndSet(false, true);
+        if (midiHandler != null) midiHandler.stop();
+        if (wineRequestHandler != null) wineRequestHandler.stop();
         gameInForeground = false;
+        finishMotionProfile();
         stopThreadHints();
-        if (winHandler != null) winHandler.closeDirectXInputSlots();
+        if (winHandler != null) winHandler.stop();
         releaseInGameControlsEditor();
         if (current == this) current = null;
         if (winlatorLogcatLogger != null) {
@@ -1106,6 +1092,10 @@ public class XServerDisplayActivity extends AppCompatActivity {
         }
         if (taskManagerSidebar != null) taskManagerSidebar.stop();
         stopThreadPlacement(true);
+        if (interrupted) {
+            if (xServerView != null) xServerView.onDestroy();
+            if (environment != null) environment.stopEnvironmentComponents();
+        }
         gpuTurboWanted = false;
         GpuTurbo.revert();
         if (ownsPrefixLease && container != null) {
@@ -1193,7 +1183,7 @@ public class XServerDisplayActivity extends AppCompatActivity {
         }
     }
 
-    private void setupWineSystemFiles() {
+    private void setupWineSystemFiles() throws IOException {
         String imgVersion = String.valueOf(imageFs.getVersion());
         boolean containerDataChanged = false;
 
@@ -1319,24 +1309,29 @@ public class XServerDisplayActivity extends AppCompatActivity {
             overrideEnvVars.clear();
         }
 
-        environment = new XEnvironment(this, imageFs);
-        environment.addComponent(
+        XEnvironment prepared = new XEnvironment(this, imageFs);
+        prepared.addComponent(
                 new SysVSharedMemoryComponent(
                         UnixSocketConfig.createSocket(rootPath, UnixSocketConfig.SYSVSHM_SERVER_PATH)));
         NativeX11View nativeView = (NativeX11View) xServerView;
-        nativeView.setDiagnosticsEnabled("1".equals(envVars.get("WINLATOR_X11")),
+        boolean diagnosticsEnabled = "1".equals(envVars.get("WINLATOR_X11"));
+        if (diagnosticsEnabled) runOnUiThread(() -> {
+            profileMotion = true;
+            startMotionProfile();
+        });
+        nativeView.setDiagnosticsEnabled(diagnosticsEnabled,
                 !"0".equals(envVars.get("WINLATOR_X11_CMD_CACHE")));
-        environment.addComponent(new NativeX11Component(nativeView));
+        prepared.addComponent(new NativeX11Component(nativeView));
         envVars.put("WINLATOR_NATIVE_X11", "1");
 
-        environment.addComponent(new ALSAComponent());
+        prepared.addComponent(new ALSAComponent());
         AudioOutputSettings.apply(envVars, audioDriver,
                 getAudioOption(AudioOutputSettings.API, AudioOutputSettings.AUTO),
                 getAudioOption(AudioOutputSettings.BUFFER, ""),
                 getAudioOption(AudioOutputSettings.LATENCY, ""));
         if (Container.AUDIO_PULSE_OBOE.equals(audioDriver)) {
             envVars.put("PULSE_SERVER", rootPath + UnixSocketConfig.PULSE_SERVER_PATH);
-            environment.addComponent(new PulseAudioComponent(
+            prepared.addComponent(new PulseAudioComponent(
                     UnixSocketConfig.createSocket(rootPath, UnixSocketConfig.PULSE_SERVER_PATH), envVars));
         } else if (DirectAudioDriver.INSTANCE.isSelected(audioDriver)) {
             // No daemon or socket: the driver talks to AAudio from Wine's unixlib.
@@ -1361,7 +1356,7 @@ public class XServerDisplayActivity extends AppCompatActivity {
 
         guestProgramLauncherComponent.setEnvVars(envVars);
         guestProgramLauncherComponent.setSystemVulkanFallback(guestVulkanDriverFallback);
-        environment.addComponent(guestProgramLauncherComponent);
+        prepared.addComponent(guestProgramLauncherComponent);
         guestProgramLauncherComponent.prepareX64Translator();
         com.winlator.cmod.steam.SteamLaunch.apply(this, shortcut, envVars);
         VulkanPacer.configure(this, imageFs, container, shortcut, nativeView, envVars);
@@ -1391,18 +1386,30 @@ public class XServerDisplayActivity extends AppCompatActivity {
         }
 
         String companionCommand = prepareShortcutCompanion();
-        environment.startEnvironmentComponents();
-
-        winHandler.start();
+        // Publish the full component list before checking for concurrent Activity teardown.
+        environment = prepared;
+        if (exiting.get()) {
+            prepared.stopEnvironmentComponents();
+            return;
+        }
+        try {
+            winHandler.start(nativeView.nativeDisplayHandle());
+            wineRequestHandler.start();
+            prepared.startEnvironmentComponents();
+        } catch (RuntimeException failure) {
+            Log.e("XServerDisplayActivity", "Guest environment startup failed", failure);
+            runOnUiThread(this::exit);
+            return;
+        }
+        if (exiting.get()) return;
         // WinHandler sends queued commands after the guest has started the primary executable.
         if (companionCommand != null) winHandler.exec(companionCommand);
 
-        if (wineRequestHandler != null)
-            wineRequestHandler.start();
 
-        startThreadPlacement();
         handler.post(() -> {
+            if (isDestroyed() || exiting.get()) return;
             threadHintsGuestStarted = true;
+            if (gameInForeground) startThreadPlacement();
             startThreadHints();
         });
 
@@ -1830,13 +1837,6 @@ public class XServerDisplayActivity extends AppCompatActivity {
                 }
 
                 @Override
-                public int getProcessorAffinity(int pid, int reportedMask) {
-                    // Wine can report a stale mask after SetProcessAffinityMask.
-                    int linuxMask = ProcessHelper.getProcessAffinityMask(pid);
-                    return linuxMask != 0 ? linuxMask : reportedMask;
-                }
-
-                @Override
                 public void onProcessorAffinityChanged(int pid, int affinityMask) {
                     winHandler.setProcessAffinity(pid, affinityMask);
                     if (taskManagerSidebar != null) taskManagerSidebar.updateNow();
@@ -1877,19 +1877,21 @@ public class XServerDisplayActivity extends AppCompatActivity {
                 && drawerLayout != null && drawerLayout.isDrawerOpen(GravityCompat.START);
     }
 
-    // Selection + the panel switch animation are both driven by sidebarRailState.selectedId
-    // inside IngameSidebar.kt (AnimatedContent). The Task Manager poll is started/stopped
-    // here for every path that shows a panel — rail tap AND drawer re-open. Previously
-    // only the rail tap started it, so re-opening the drawer on Task Manager showed a
-    // frozen list (onDrawerClosed had stopped the poll and nothing restarted it).
+    private void syncTaskManagerPolling() {
+        if (taskManagerSidebar == null) return;
+        if (gameInForeground && !exiting.get() && activeSidebarPanelId == R.id.LLSubTaskManager
+                && drawerLayout != null && drawerLayout.isDrawerOpen(GravityCompat.START)) {
+            taskManagerSidebar.start();
+        } else {
+            taskManagerSidebar.stop();
+        }
+    }
+
     private void openSidebarPanel(int subId) {
         if (subId != activeSidebarPanelId) clearSidebarTextInputFocus();
-        if (taskManagerSidebar != null) {
-            if (subId == R.id.LLSubTaskManager) taskManagerSidebar.start();
-            else taskManagerSidebar.stop();
-        }
         if (sidebarRailState != null) sidebarRailState.setSelectedId(subId);
         activeSidebarPanelId = subId;
+        syncTaskManagerPolling();
     }
 
     private void setupSidebarHudControls() {
@@ -3188,9 +3190,18 @@ public class XServerDisplayActivity extends AppCompatActivity {
         return capable;
     }
 
-    private void applyGeneralPatches(Container container) {
-        File rootDir = imageFs.getRootDir();
-        TarCompressorUtils.extract(TarCompressorUtils.Type.ZSTD, this, "container_pattern_common.tzst", rootDir);
+    private void applyGeneralPatches(Container container) throws IOException {
+        // The template uses home/xuser. Install into the selected container directly,
+        // without following the active prefix symlink while extracting.
+        File root = container.getRootDir();
+        java.nio.file.Path prefix = root.toPath().toAbsolutePath().normalize().resolve("home/xuser");
+        boolean installed = TarCompressorUtils.extract(TarCompressorUtils.Type.ZSTD, this,
+                "container_pattern_common.tzst", root, (file, size) -> {
+                    java.nio.file.Path path = file.toPath();
+                    if (!path.startsWith(prefix)) return null;
+                    return root.toPath().resolve(prefix.relativize(path)).toFile();
+                });
+        if (!installed) throw new IOException("Cannot install common container files");
         WineUtils.applySystemTweaks(this, wineInfo);
         container.putExtra("graphicsDriver", null);
         container.putExtra("desktopTheme", null);
@@ -3238,7 +3249,9 @@ public class XServerDisplayActivity extends AppCompatActivity {
         if (!"1".equals(enabled)) return;
 
         NativeX11View view = (NativeX11View) xServerView;
-        gameThreadHints = GameThreadHints.start(this, view::sampleThreadHintsFps, view::getThreadHintsRefreshRate);
+        if (threadPlacementController == null) threadPlacementController = ThreadPlacementController.create();
+        if (threadPlacementController == null) return;
+        gameThreadHints = GameThreadHints.create(this, threadPlacementController, view.nativeDisplayHandle());
         if (gameThreadHints != null) view.setThreadHintsFrameMeterEnabled(true);
     }
 

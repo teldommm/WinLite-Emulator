@@ -1,16 +1,14 @@
 package com.winlator.cmod.xenvironment.components;
 
-import com.winlator.cmod.sysvshm.SysVSHMConnectionHandler;
-import com.winlator.cmod.sysvshm.SysVSHMRequestHandler;
-import com.winlator.cmod.sysvshm.SysVSharedMemory;
 import com.winlator.cmod.xconnector.UnixSocketConfig;
-import com.winlator.cmod.xconnector.XConnectorEpoll;
 import com.winlator.cmod.xenvironment.EnvironmentComponent;
 
+/** One native SysV namespace for the lifetime of the guest environment. */
 public final class SysVSharedMemoryComponent extends EnvironmentComponent {
+    static { System.loadLibrary("ludashix11"); }
+
     public final UnixSocketConfig socketConfig;
-    private final SysVSharedMemory segments = new SysVSharedMemory();
-    private XConnectorEpoll connector;
+    private long server;
 
     public SysVSharedMemoryComponent(UnixSocketConfig socketConfig) {
         this.socketConfig = socketConfig;
@@ -18,22 +16,16 @@ public final class SysVSharedMemoryComponent extends EnvironmentComponent {
 
     @Override
     public synchronized void start() {
-        if (connector != null) return;
-        XConnectorEpoll server = new XConnectorEpoll(socketConfig,
-                new SysVSHMConnectionHandler(segments), new SysVSHMRequestHandler());
-        try {
-            server.start();
-            connector = server;
-        } finally {
-            if (connector == null) server.destroy();
-        }
+        if (server == 0) server = nativeStart(socketConfig.path);
     }
 
     @Override
     public synchronized void stop() {
-        if (connector == null) return;
-        connector.destroy();
-        connector = null;
-        segments.deleteAll();
+        if (server == 0) return;
+        nativeStop(server);
+        server = 0;
     }
+
+    private static native long nativeStart(String path);
+    private static native void nativeStop(long server);
 }

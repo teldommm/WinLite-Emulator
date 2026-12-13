@@ -1,322 +1,61 @@
 package com.winlator.cmod.inputcontrols;
 
 import android.util.Log;
-
 import java.io.File;
-import java.io.RandomAccessFile;
-import java.io.IOException;
-import java.nio.ByteBuffer;
-import java.nio.ByteOrder;
-import java.nio.channels.FileChannel;
+import java.nio.charset.StandardCharsets;
 
-public class FakeInputWriter {
-    private static final String TAG = "FakeInputWriter";
-    private static final int EVENT_SIZE = 24;
-    // Worst case per update: 10 buttons x 2 (MSC_SCAN + KEY) + 8 axes + SYN = 29 events; 20 used
-    // to overflow (BufferOverflowException on the UI thread) e.g. in reset() with many inputs held.
-    private static final int MAX_EVENTS_PER_UPDATE = 32;
-    private static final int BUFFER_SIZE = EVENT_SIZE * MAX_EVENTS_PER_UPDATE;
-
-    // Event types
-    public static final short EV_SYN = 0x00;
-    public static final short EV_KEY = 0x01;
-    public static final short EV_ABS = 0x03;
-    public static final short EV_MSC = 0x04;
-
-    // Event codes
-    public static final short MSC_SCAN = 0x04;
-    public static final short SYN_REPORT = 0x00;
-
-    // Xbox 360 controller button codes
-    public static final short BTN_A = 0x130;
-    public static final short BTN_B = 0x131;
-    public static final short BTN_X = 0x133;
-    public static final short BTN_Y = 0x134;
-    public static final short BTN_TL = 0x136;
-    public static final short BTN_TR = 0x137;
-    public static final short BTN_SELECT = 0x13A;
-    public static final short BTN_START = 0x13B;
-    public static final short BTN_THUMBL = 0x13D;
-    public static final short BTN_THUMBR = 0x13E;
-
-    // Absolute axis codes
-    public static final short ABS_X = 0x00;
-    public static final short ABS_Y = 0x01;
-    public static final short ABS_RX = 0x03;
-    public static final short ABS_RY = 0x04;
-    public static final short ABS_HAT0X = 0x10;
-    public static final short ABS_HAT0Y = 0x11;
-    public static final short ABS_GAS = 0x09;
-    public static final short ABS_BRAKE = 0x0A;
-
-    // Button mapping
-    private static final short[] BUTTON_MAP = {
-            BTN_A, BTN_B, BTN_X, BTN_Y, BTN_TL, BTN_TR,
-            BTN_SELECT, BTN_START, BTN_THUMBL, BTN_THUMBR
-    };
-
-    private final File eventFile;
+/** One Java owner per slot. Both readers receive the same native snapshot. */
+public final class FakeInputWriter {
+    static { System.loadLibrary("winlator"); }
     private final int slot;
-    private final DirectXInputSlots directSlots;
-    private RandomAccessFile raf;
-    private FileChannel channel;
-    private final ByteBuffer buffer;
-    private boolean isOpen = false;
-    private volatile boolean destroyed = false;
+    private final DirectXInputSlots direct;
+    private final GamepadState neutral = new GamepadState();
+    private long writer;
+    private boolean failed;
 
-    private final boolean[] prevButtonStates = new boolean[12];
-    private int prevThumbLX, prevThumbLY, prevThumbRX, prevThumbRY;
-    private int prevTriggerL, prevTriggerR;
-    private int prevHatX, prevHatY;
-    private boolean hasChanges = false;
-
-    public FakeInputWriter(String fakeInputPath, int slot, DirectXInputSlots directSlots) {
-        this.eventFile = new File(fakeInputPath, "event" + slot);
+    public FakeInputWriter(String directory, int slot, DirectXInputSlots direct) {
         this.slot = slot;
-        this.directSlots = directSlots;
-        this.buffer = ByteBuffer.allocateDirect(BUFFER_SIZE);
-        this.buffer.order(ByteOrder.LITTLE_ENDIAN);
-        if (directSlots != null) directSlots.setConnected(slot, true);
-    }
-
-    public synchronized boolean open() {
-        if (destroyed)
-            return false;
-        if (isOpen)
-            return true;
-
-        try {
-            eventFile.getParentFile().mkdirs();
-            if (!eventFile.exists()) {
-                eventFile.createNewFile();
-            }
-
-            raf = new RandomAccessFile(eventFile, "rw");
-            raf.seek(raf.length());
-            channel = raf.getChannel();
-            isOpen = true;
-            Log.i(TAG, "Opened fake input: " + eventFile.getAbsolutePath());
-            return true;
-        } catch (IOException e) {
-            Log.e(TAG, "Failed to open: " + e.getMessage());
-            return false;
-        }
-    }
-
-    public synchronized void close() {
-        if (channel != null) {
-            try {
-                channel.close();
-            } catch (IOException e) {
-            }
-            channel = null;
-        }
-        if (raf != null) {
-            try {
-                raf.close();
-            } catch (IOException e) {
-            }
-            raf = null;
-        }
-        isOpen = false;
-    }
-
-    /**
-     * Reset all input state to neutral (all buttons released, axes zeroed).
-     * This keeps the file open so games that cache the file descriptor can still
-     * reconnect.
-     */
-    public synchronized void reset() {
-        if (!isOpen && !open())
-            return;
-
-        buffer.clear();
-        hasChanges = false;
-
-        // Release all buttons
-        for (int i = 0; i < BUTTON_MAP.length; i++) {
-            if (prevButtonStates[i]) {
-                prevButtonStates[i] = false;
-                writeEvent(EV_MSC, MSC_SCAN, BUTTON_MAP[i]);
-                writeEvent(EV_KEY, BUTTON_MAP[i], 0);
-            }
-        }
-
-        // Zero all axes
-        if (prevThumbLX != 0) {
-            prevThumbLX = 0;
-            writeEvent(EV_ABS, ABS_X, 0);
-        }
-        if (prevThumbLY != 0) {
-            prevThumbLY = 0;
-            writeEvent(EV_ABS, ABS_Y, 0);
-        }
-        if (prevThumbRX != 0) {
-            prevThumbRX = 0;
-            writeEvent(EV_ABS, ABS_RX, 0);
-        }
-        if (prevThumbRY != 0) {
-            prevThumbRY = 0;
-            writeEvent(EV_ABS, ABS_RY, 0);
-        }
-        if (prevTriggerL != 0) {
-            prevTriggerL = 0;
-            writeEvent(EV_ABS, ABS_BRAKE, 0);
-        }
-        if (prevTriggerR != 0) {
-            prevTriggerR = 0;
-            writeEvent(EV_ABS, ABS_GAS, 0);
-        }
-        if (prevHatX != 0) {
-            prevHatX = 0;
-            writeEvent(EV_ABS, ABS_HAT0X, 0);
-        }
-        if (prevHatY != 0) {
-            prevHatY = 0;
-            writeEvent(EV_ABS, ABS_HAT0Y, 0);
-        }
-
-        if (hasChanges) {
-            writeEvent(EV_SYN, SYN_REPORT, 0);
-            buffer.flip();
-            try {
-                channel.write(buffer);
-            } catch (IOException e) {
-                Log.e(TAG, "Reset write error: " + e.getMessage());
-            }
-        }
-        Log.i(TAG, "Reset fake input to neutral state: " + eventFile.getAbsolutePath());
-    }
-
-
-
-    /**
-     * Full destroy - reset, close, and delete the file.
-     */
-    public synchronized void destroy() {
-        destroyed = true;
-        if (directSlots != null) directSlots.setConnected(slot, false);
+        this.direct = direct;
+        File dir = new File(directory);
+        dir.mkdirs();
+        writer = nativeCreate(new File(dir, "event" + slot).getAbsolutePath().getBytes(StandardCharsets.UTF_8));
+        if (writer == 0) throw new OutOfMemoryError("Gamepad writer");
         reset();
-        close();
-        if (eventFile != null && eventFile.exists()) {
-            boolean deleted = eventFile.delete();
-            Log.i(TAG, "Deleted fake input: " + eventFile.getAbsolutePath() + " (" + deleted + ")");
+    }
+
+    public synchronized void reset() {
+        writeGamepadState(neutral);
+    }
+
+    public synchronized void destroy() {
+        if (writer == 0) return;
+        synchronized (direct == null ? this : direct) {
+            nativeDestroy(writer, direct == null ? 0 : direct.handleLocked(), slot);
         }
-    }
-
-    private void writeEvent(short type, short code, int value) {
-        long timeMs = System.currentTimeMillis();
-        buffer.putLong(timeMs / 1000);
-        buffer.putLong((timeMs % 1000) * 1000);
-        buffer.putShort(type);
-        buffer.putShort(code);
-        buffer.putInt(value);
-        hasChanges = true;
-    }
-
-    private void writeButton(int idx, boolean pressed) {
-        if (idx < 0 || idx >= BUTTON_MAP.length)
-            return;
-        if (prevButtonStates[idx] == pressed)
-            return;
-        prevButtonStates[idx] = pressed;
-        writeEvent(EV_MSC, MSC_SCAN, BUTTON_MAP[idx]);
-        writeEvent(EV_KEY, BUTTON_MAP[idx], pressed ? 1 : 0);
+        writer = 0;
     }
 
     public void writeGamepadState(GamepadState state) {
         writeGamepadState(state, 1f);
     }
 
-    public synchronized void writeGamepadState(GamepadState state, float rightStickSensitivity) {
-        if (destroyed) return;
-
-        int lx = (int) (state.thumbLX * 32767);
-        int ly = (int) (state.thumbLY * 32767);
-        float rightStickScale = rightStickScale(state.thumbRX, state.thumbRY, rightStickSensitivity);
-        int rx = (int) ((state.thumbRX * rightStickScale) * 32767);
-        int ry = (int) ((state.thumbRY * rightStickScale) * 32767);
-        int tl = (int) (state.triggerL * 255);
-        int tr = (int) (state.triggerR * 255);
-        int hatX = state.dpad[3] ? -1 : (state.dpad[1] ? 1 : 0);
-        int hatY = state.dpad[0] ? -1 : (state.dpad[2] ? 1 : 0);
-        if (directSlots != null) directSlots.publish(slot, state.buttons, lx, ly, rx, ry, tl, tr, hatX, hatY);
-
-        if (!isOpen && !open())
-            return;
-
-        buffer.clear();
-        hasChanges = false;
-
-        // Buttons
-        for (int i = 0; i < 10; i++) {
-            writeButton(i, state.isPressed((byte) i));
+    public synchronized void writeGamepadState(GamepadState state, float speed) {
+        if (writer == 0) return;
+        int x = state.dpad[3] ? -1 : (state.dpad[1] ? 1 : 0);
+        int y = state.dpad[0] ? -1 : (state.dpad[2] ? 1 : 0);
+        boolean ok;
+        synchronized (direct == null ? this : direct) {
+            ok = nativeWrite(writer, direct == null ? 0 : direct.handleLocked(), slot,
+                    state.buttons, state.thumbLX, state.thumbLY, state.thumbRX, state.thumbRY,
+                    state.triggerL, state.triggerR, x, y, speed, ControlElement.STICK_DEAD_ZONE);
         }
-
-        // Sticks
-        if (lx != prevThumbLX) {
-            prevThumbLX = lx;
-            writeEvent(EV_ABS, ABS_X, lx);
-        }
-        if (ly != prevThumbLY) {
-            prevThumbLY = ly;
-            writeEvent(EV_ABS, ABS_Y, ly);
-        }
-        if (rx != prevThumbRX) {
-            prevThumbRX = rx;
-            writeEvent(EV_ABS, ABS_RX, rx);
-        }
-        if (ry != prevThumbRY) {
-            prevThumbRY = ry;
-            writeEvent(EV_ABS, ABS_RY, ry);
-        }
-
-        // L2 and R2 (Triggers)
-        if (tl != prevTriggerL) {
-            prevTriggerL = tl;
-            writeEvent(EV_ABS, ABS_BRAKE, tl);
-        }
-        if (tr != prevTriggerR) {
-            prevTriggerR = tr;
-            writeEvent(EV_ABS, ABS_GAS, tr);
-        }
-
-        // D-pad
-        if (hatX != prevHatX) {
-            prevHatX = hatX;
-            writeEvent(EV_ABS, ABS_HAT0X, hatX);
-        }
-        if (hatY != prevHatY) {
-            prevHatY = hatY;
-            writeEvent(EV_ABS, ABS_HAT0Y, hatY);
-        }
-
-        // Detect Change else no need to write
-        if (hasChanges) {
-            writeEvent(EV_SYN, SYN_REPORT, 0);
-            buffer.flip();
-            try {
-                channel.write(buffer);
-            } catch (IOException e) {
-                Log.e(TAG, "Write error: " + e.getMessage());
-            }
-        }
+        if (!ok && !failed) Log.w("FakeInputWriter", "Cannot write event" + slot);
+        failed = !ok;
     }
 
-    private static float rightStickScale(float x, float y, float sensitivity) {
-        if (sensitivity == 1f) return 1f;
-
-        float deadZone = ControlElement.STICK_DEAD_ZONE;
-        float magnitude = (float) Math.hypot(x, y);
-        if (magnitude <= deadZone || magnitude >= 1f) return 1f;
-
-        // Shape the response between the dead-zone edge and full throw, preserving direction.
-        float progress = (magnitude - deadZone) / (1f - deadZone);
-        float adjusted = progress * sensitivity / (1f + (sensitivity - 1f) * progress);
-        return (deadZone + adjusted * (1f - deadZone)) / magnitude;
-    }
-
-    public boolean isOpen() {
-        return isOpen;
-    }
+    private static native long nativeCreate(byte[] path);
+    private static native boolean nativeWrite(long writer, long direct, int slot, int buttons,
+            float lx, float ly, float rx, float ry, float lt, float rt,
+            int x, int y, float speed, float deadZone);
+    private static native void nativeDestroy(long writer, long direct, int slot);
 }

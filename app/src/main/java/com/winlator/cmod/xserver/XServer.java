@@ -1,13 +1,11 @@
 package com.winlator.cmod.xserver;
 
-import android.graphics.Bitmap;
 
 import com.winlator.cmod.widget.NativeX11View;
 import com.winlator.cmod.widget.XServerRendererView;
 import com.winlator.cmod.winhandler.MouseEventFlags;
 import com.winlator.cmod.winhandler.WinHandler;
 
-import java.nio.ByteBuffer;
 
 /** Android input and window queries for the native Ludashi X11 server. */
 public class XServer {
@@ -148,7 +146,7 @@ public class XServer {
         return view != null && (view.pointerState(2) & mask) != 0;
     }
 
-    private void releasePointerButtons() {
+    public void releasePointerButtons() {
         for (Pointer.Button button : Pointer.Button.values()) {
             if (isPointerButtonPressed(button)) injectPointerButtonRelease(button);
         }
@@ -195,24 +193,5 @@ public class XServer {
 
     boolean isShiftHeld() {
         return shiftDown != 0;
-    }
-
-    /** The first window whose WM_CLASS contains the executable's name, or 0. */
-    public int findWindowByProcessName(String exeName) {
-        NativeX11View view = nativeView();
-        return view != null && exeName != null ? view.findWindowByProcessName(exeName) : 0;
-    }
-
-    /** The icon a window sets for itself, or null. */
-    public Bitmap getWindowIcon(int window) {
-        NativeX11View view = nativeView();
-        byte[] data = view != null ? view.windowIcon(window) : null;
-        if (data == null || data.length < 8) return null;
-        ByteBuffer buf = ByteBuffer.wrap(data).order(java.nio.ByteOrder.LITTLE_ENDIAN);
-        int w = buf.getInt(0), h = buf.getInt(4);
-        if (w <= 0 || h <= 0 || (long) w * h > (data.length - 8) / 4) return null;
-        Bitmap bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
-        bitmap.copyPixelsFromBuffer(ByteBuffer.wrap(data, 8, w * h * 4).slice());
-        return bitmap;
     }
 }

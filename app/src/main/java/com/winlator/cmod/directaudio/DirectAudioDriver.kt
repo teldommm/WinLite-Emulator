@@ -12,7 +12,8 @@ import com.winlator.cmod.core.StringUtils
 import com.winlator.cmod.core.WineInfo
 import com.winlator.cmod.xenvironment.ImageFs
 import java.io.File
-import java.util.zip.ZipInputStream
+import com.winlator.cmod.core.NativeZip
+import com.winlator.cmod.core.FileUtils
 
 /**
  * Host side of DirectAudio (Wine mmdevapi -> Android AAudio driver, by The412Banner,
@@ -38,11 +39,11 @@ object DirectAudioDriver {
     private const val DRV_NAME = "winedirectaudio.drv"
     private const val SO_NAME = "winedirectaudio.so"
 
-    // Archive entry -> destination dir under <wine>/lib/wine.
+    // Required paths under <wine>/lib/wine.
     private val LAYOUT = listOf(
-        "aarch64-windows/$DRV_NAME" to "aarch64-windows",
-        "i386-windows/$DRV_NAME" to "i386-windows",
-        "aarch64-unix/$SO_NAME" to "aarch64-unix",
+        "aarch64-windows/$DRV_NAME",
+        "i386-windows/$DRV_NAME",
+        "aarch64-unix/$SO_NAME",
     )
 
     /** One driver build per Wine major: the asset holding it and the identifiers it serves. */
@@ -88,7 +89,7 @@ object DirectAudioDriver {
         }
         val wineLibDir = File(wineInfo.path, "lib/wine")
         try {
-            if (!unzipBundle(context, flavor, wineLibDir)) return false
+            context.assets.open(flavor.bundle).use { NativeZip.unpack(it, wineLibDir, LAYOUT) }
         } catch (e: Exception) {
             Log.e(TAG, "failed to install ${flavor.bundle}", e)
             return false
@@ -111,46 +112,8 @@ object DirectAudioDriver {
             Log.e(TAG, "no driver PE at $src")
             return false
         }
-        return try {
-            val data = src.readBytes()
-            if (dst.isFile && dst.length() == data.size.toLong() && dst.readBytes().contentEquals(data)) return true
-            dst.parentFile?.mkdirs()
-            dst.writeBytes(data)
-            Log.i(TAG, "staged ${src.name} into ${dst.parentFile?.name}")
-            true
-        } catch (e: Exception) {
-            Log.e(TAG, "failed to stage ${src.name} into the prefix", e)
-            false
-        }
-    }
-
-    private fun unzipBundle(context: Context, flavor: Flavor, wineLibDir: File): Boolean {
-        val wanted = LAYOUT.toMap()
-        val written = mutableSetOf<String>()
-        context.assets.open(flavor.bundle).use { raw ->
-            ZipInputStream(raw.buffered()).use { zip ->
-                while (true) {
-                    val entry = zip.nextEntry ?: break
-                    val dir = wanted[entry.name]
-                    if (!entry.isDirectory && dir != null) {
-                        // Destination comes from the known layout, never from the entry path.
-                        val dest = File(wineLibDir, "$dir/${File(entry.name).name}")
-                        val data = zip.readBytes()
-                        if (!(dest.isFile && dest.length() == data.size.toLong() && dest.readBytes().contentEquals(data))) {
-                            dest.parentFile?.mkdirs()
-                            dest.outputStream().use { it.write(data) }
-                            Log.i(TAG, "installed ${entry.name} from ${flavor.bundle} into $wineLibDir")
-                        }
-                        dest.setExecutable(true, false)
-                        written += entry.name
-                    }
-                    zip.closeEntry()
-                }
-            }
-        }
-        val missing = wanted.keys - written
-        if (missing.isNotEmpty()) Log.e(TAG, "${flavor.bundle} is missing ${missing.joinToString()}")
-        return missing.isEmpty()
+        if (dst.isFile && FileUtils.contentEquals(src, dst)) return true
+        return FileUtils.copy(src, dst)
     }
 
     // ---- microphone --------------------------------------------------------------------

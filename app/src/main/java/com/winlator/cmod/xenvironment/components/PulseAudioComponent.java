@@ -1,7 +1,6 @@
 package com.winlator.cmod.xenvironment.components;
 
 import android.content.Context;
-import android.os.Process;
 import android.util.Log;
 
 import com.winlator.cmod.core.EnvVars;
@@ -13,10 +12,7 @@ import com.winlator.cmod.xconnector.UnixSocketConfig;
 import com.winlator.cmod.xenvironment.EnvironmentComponent;
 
 import java.io.File;
-import java.io.FileInputStream;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.util.concurrent.TimeUnit;
 
 public class PulseAudioComponent extends EnvironmentComponent {
     private static final String TAG = "PulseAudioComponent";
@@ -29,7 +25,7 @@ public class PulseAudioComponent extends EnvironmentComponent {
             "modules/libprotocol-native.so", "modules/module-native-protocol-unix.so",
             "modules/module-oboe-sink.so"
     };
-    private static final long PACTL_TIMEOUT_MS = 2000;
+    private static final int PACTL_TIMEOUT_MS = 2000;
 
     private final UnixSocketConfig socketConfig;
     private final EnvVars guestEnv;
@@ -61,7 +57,7 @@ public class PulseAudioComponent extends EnvironmentComponent {
     public void stop() {
         synchronized (lock) {
             if (pid != -1) {
-                Process.killProcess(pid);
+                ProcessHelper.daemon(pid, new File(getWorkingDir(), "pulseaudio"), true);
                 pid = -1;
             }
             suspended = false;
@@ -94,8 +90,8 @@ public class PulseAudioComponent extends EnvironmentComponent {
         }
     }
 
-    private static boolean isDaemonAlive() {
-        return pid != -1 && new File("/proc/" + pid).exists();
+    private boolean isDaemonAlive() {
+        return pid != -1 && ProcessHelper.daemon(pid, new File(getWorkingDir(), "pulseaudio"), false);
     }
 
     private File getWorkingDir() {
@@ -103,23 +99,8 @@ public class PulseAudioComponent extends EnvironmentComponent {
     }
 
     private void killStaleDaemons(File filesDir) {
-        String daemonPath = new File(getWorkingDir(), "pulseaudio").getAbsolutePath();
-        String oldDaemonPath = new File(filesDir, "pulseaudio-gn/libpulseaudio.so").getAbsolutePath();
-        String[] pids = new File("/proc").list((dir, name) -> name.matches("\\d+"));
-        if (pids == null) return;
-
-        int self = Process.myPid();
-        boolean killed = false;
-        for (String pidStr : pids) {
-            int candidate = Integer.parseInt(pidStr);
-            if (candidate == self) continue;
-            String cmdline = readCmdline(pidStr);
-            if (cmdline.startsWith(daemonPath + " ") || cmdline.startsWith(oldDaemonPath + " ")) {
-                Log.w(TAG, "Killing stale PulseAudio daemon pid=" + candidate);
-                Process.killProcess(candidate);
-                killed = true;
-            }
-        }
+        boolean killed = ProcessHelper.daemon(0, new File(getWorkingDir(), "pulseaudio"), true);
+        killed |= ProcessHelper.daemon(0, new File(filesDir, "pulseaudio-gn/libpulseaudio.so"), true);
         if (killed) {
             try {
                 Thread.sleep(200);
@@ -127,18 +108,6 @@ public class PulseAudioComponent extends EnvironmentComponent {
             catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
-        }
-    }
-
-    private static String readCmdline(String pid) {
-        try (FileInputStream in = new FileInputStream("/proc/" + pid + "/cmdline")) {
-            byte[] buffer = new byte[512];
-            int length = in.read(buffer);
-            if (length <= 0) return "";
-            return new String(buffer, 0, length, StandardCharsets.UTF_8).replace('\0', ' ');
-        }
-        catch (IOException e) {
-            return "";
         }
     }
 
@@ -160,22 +129,13 @@ public class PulseAudioComponent extends EnvironmentComponent {
         command[0] = new File(workingDir, "pactl").getAbsolutePath();
         System.arraycopy(args, 0, command, 1, args.length);
 
-        java.lang.Process process = null;
         try {
-            process = Runtime.getRuntime().exec(command, runtimeEnv(workingDir).toStringArray(), workingDir);
-            if (!process.waitFor(PACTL_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
-                Log.w(TAG, "pactl timed out: " + String.join(" ", args));
-            } else if (process.exitValue() == 0) {
-                return true;
-            } else {
-                Log.w(TAG, "pactl " + String.join(" ", args) + " exited with " + process.exitValue());
-            }
+            int status = ProcessHelper.runTimed(command, runtimeEnv(workingDir).toStringArray(),
+                    workingDir, PACTL_TIMEOUT_MS);
+            if (status == 0) return true;
+            Log.w(TAG, status < 0 ? "pactl timed out" : "pactl exited with " + status);
         } catch (IOException error) {
             Log.w(TAG, "pactl failed", error);
-        } catch (InterruptedException error) {
-            Thread.currentThread().interrupt();
-        } finally {
-            if (process != null) process.destroy();
         }
         return false;
     }

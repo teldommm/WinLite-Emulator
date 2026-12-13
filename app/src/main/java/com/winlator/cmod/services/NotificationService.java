@@ -124,18 +124,7 @@ public class NotificationService extends Service {
         // Not on the service's main thread: stopping Wine waits for its processes.
         new Thread(() -> {
             try {
-                ProcessHelper.resumeAllWineProcesses();
-                ProcessHelper.terminateAllWineProcesses();
-                long deadline = android.os.SystemClock.uptimeMillis() + 1500;
-                while (android.os.SystemClock.uptimeMillis() < deadline
-                        && !ProcessHelper.listRunningWineProcesses().isEmpty()) {
-                    Thread.sleep(50);
-                }
-                for (String pid : ProcessHelper.listRunningWineProcesses()) {
-                    ProcessHelper.killProcess(Integer.parseInt(pid));
-                }
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
+                ProcessHelper.shutdownWine();
             } catch (Exception ignored) {
                 // Quitting anyway.
             } finally {

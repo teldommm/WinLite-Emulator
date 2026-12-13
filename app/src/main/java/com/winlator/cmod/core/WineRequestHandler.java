@@ -1,122 +1,93 @@
 package com.winlator.cmod.core;
 
+import android.app.Activity;
 import android.content.ClipData;
 import android.content.ClipboardManager;
-import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
 import android.util.Log;
-
-import java.io.DataInputStream;
-import java.io.DataOutputStream;
-import java.io.IOException;
-import java.net.ServerSocket;
-import java.net.Socket;
 import java.nio.charset.StandardCharsets;
-import java.util.concurrent.Executor;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 
-public class WineRequestHandler {
+/** One instance per activity. Native code owns the listener and every accepted socket. */
+public final class WineRequestHandler {
+    static { System.loadLibrary("ludashix11"); }
+    private static final String TAG = "WineRequestHandler";
+    private static final int OPEN_URL = 1, WRITE_CLIPBOARD = 2, READ_CLIPBOARD = 3;
+    private static final int MAX_CHARS = 524287;
+    private final Activity activity;
+    private long handle;
+    private volatile boolean closed;
 
-    abstract class RequestCodes {
-        static final int OPEN_URL = 1;
-        static final int GET_WINE_CLIPBOARD = 2;
-        static final int SET_WINE_CLIPBAORD = 3;
-    }
+    public WineRequestHandler(Activity activity) { this.activity = activity; }
 
-    private Context context;
-    private ServerSocket serverSocket;
-
-    public WineRequestHandler(Context context) {
-        this.context = context;
-    }
-
-    public void start() {
-        ExecutorService executor = Executors.newSingleThreadExecutor();
-        executor.execute(() -> {
-            try {
-                serverSocket = new ServerSocket(20000);
-                while (true) {
-                    Socket socket = serverSocket.accept();
-                    DataInputStream inputStream = new DataInputStream(socket.getInputStream());
-                    DataOutputStream outputStream = new DataOutputStream(socket.getOutputStream());
-                    int requestCode = inputStream.readInt();
-                    handleRequest(inputStream, outputStream, requestCode);
+    public synchronized void start() {
+        if (closed || handle != 0) return;
+        long owned = nativeCreate();
+        if (owned == 0) {
+            Log.w(TAG, "Wine IPC listener unavailable");
+            return;
+        }
+        handle = owned;
+        try {
+            new Thread(() -> {
+                try {
+                    if (!nativeRun(owned)) Log.w(TAG, "Wine IPC loop stopped");
+                } finally {
+                    synchronized (WineRequestHandler.this) {
+                        nativeDestroy(owned);
+                        handle = 0;
+                    }
                 }
-            } catch (IOException e) {
+            }, "WinLite-wine-ipc").start();
+        } catch (RuntimeException | Error failure) {
+            nativeDestroy(owned);
+            handle = 0;
+            throw failure;
+        }
+    }
+
+    public synchronized void stop() {
+        if (closed) return;
+        closed = true;
+        if (handle != 0) nativeStop(handle);
+    }
+
+    // One callback per complete request. Clipboard reads and writes stay in wire order.
+    private byte[] dispatch(int code, byte[] payload) {
+        if (closed) return null;
+        try {
+            if (code == OPEN_URL) {
+                Uri uri = Uri.parse(new String(payload, StandardCharsets.UTF_8));
+                if (!"https".equalsIgnoreCase(uri.getScheme()) && !"http".equalsIgnoreCase(uri.getScheme()))
+                    return null;
+                if (uri.getHost() == null || uri.getHost().isEmpty()) return null;
+                activity.runOnUiThread(() -> {
+                    if (closed || activity.isFinishing() || activity.isDestroyed()) return;
+                    try { activity.startActivity(new Intent(Intent.ACTION_VIEW, uri)); }
+                    catch (RuntimeException ignored) { Log.w(TAG, "Cannot open web link"); }
+                });
+                return null;
             }
-        });
-    }
-
-    public void stop() {
-        if (serverSocket != null) {
-            try {
-                serverSocket.close();
-            } catch (IOException e) {
+            ClipboardManager manager = activity.getSystemService(ClipboardManager.class);
+            if (manager == null) return null;
+            if (code == WRITE_CLIPBOARD) {
+                String text = new String(payload, StandardCharsets.UTF_16LE).replace("\0", "");
+                manager.setPrimaryClip(ClipData.newPlainText("", text));
+            } else if (code == READ_CLIPBOARD) {
+                ClipData clip = manager.getPrimaryClip();
+                CharSequence text = clip == null || clip.getItemCount() == 0 ? null : clip.getItemAt(0).getText();
+                if (text == null) return new byte[0];
+                if (text.length() > MAX_CHARS) return null;
+                return text.toString().getBytes(StandardCharsets.UTF_16LE);
             }
+        } catch (RuntimeException ignored) {
+            Log.w(TAG, "Android service unavailable");
         }
+        return null;
     }
 
-    public void handleRequest(DataInputStream inputStream, DataOutputStream outputStream, int requestCode) throws IOException {
-
-        switch(requestCode) {
-            case RequestCodes.OPEN_URL:
-                openURL(inputStream, outputStream);
-                break;
-            case RequestCodes.GET_WINE_CLIPBOARD:
-                getWineClipboard(inputStream, outputStream);
-                break;
-            case RequestCodes.SET_WINE_CLIPBAORD:
-                setWineClipboard(inputStream, outputStream);
-                break;
-        }
-    }
-
-    private void openURL(DataInputStream inputStream, DataOutputStream outputStream) throws IOException {
-        int messageLength = inputStream.readInt();
-        byte[] data = new byte[messageLength];
-        inputStream.readFully(data);
-        String url = new String(data, "UTF-8");
-        Log.d("WineRequestHandler", "Received request code OPEN_URL with url " + url);
-        Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
-        context.startActivity(intent);
-    }
-
-    private void getWineClipboard(DataInputStream inputStream, DataOutputStream outputStream) throws IOException {
-        String clipboardData = "";
-        int format = inputStream.readInt();
-        int size = inputStream.readInt();
-        byte[] data = new byte[size];
-        inputStream.readFully(data);
-        if (format == 13)  {
-            clipboardData = new String(data, StandardCharsets.UTF_16LE);
-            clipboardData = clipboardData.replace("\0", "");
-            ClipboardManager clpm = (ClipboardManager)context.getSystemService(Context.CLIPBOARD_SERVICE);
-            ClipData clipData = ClipData.newPlainText("", clipboardData);
-            clpm.setPrimaryClip(clipData);
-        }
-        Log.d("WineRequestHandler", "Received request code GET_WINE_CLIPBOARD with format " + format + " and size " + size);
-    }
-
-    private void setWineClipboard(DataInputStream inputStream, DataOutputStream outputStream) throws IOException {
-        int format = 13;
-        ClipboardManager clipboardManager = (ClipboardManager)context.getSystemService(Context.CLIPBOARD_SERVICE);
-        ClipData clipData = clipboardManager.getPrimaryClip();
-        String clipText;
-        if (clipData != null) {
-            ClipData.Item item = clipData.getItemAt(0);
-            clipText = item.getText().toString();
-        }
-        else {
-            clipText = "";
-        }
-        Log.d("WineRequestHandler", "Received request code SET_WINE_CLIPBOARD for clipboard " + clipText);
-        clipText = clipText + "\0";
-        byte[] dataByte = clipText.getBytes(StandardCharsets.UTF_16LE);
-        int size = dataByte.length;
-        outputStream.writeInt(format);
-        outputStream.writeInt(size);
-        outputStream.write(dataByte);
-    }
+    private static native long nativeCreate();
+    private native boolean nativeRun(long handle);
+    private static native void nativeStop(long handle);
+    private static native void nativeDestroy(long handle);
 }

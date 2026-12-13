@@ -183,9 +183,11 @@ public class TouchpadView extends View {
         externalMouseAnchored = false;
     }
 
+    private final float[] transformed = new float[2];
+
     private float[] transformAbsolutePoint(float x, float y) {
         refreshDesktopTransform();
-        float[] point = XForm.transformPoint(xform, x, y);
+        float[] point = XForm.transformPoint(xform, x, y, transformed);
         NativeX11View renderer = (NativeX11View) xServer.getXServerView();
         point[1] += renderer.getKeyboardShift(desktopSize & 0xffff);
         return point;
@@ -200,7 +202,7 @@ public class TouchpadView extends View {
         private float fy;
         private float lastFx;
         private float lastFy;
-        private final MotionAccumulator motion = new MotionAccumulator();
+        private final PointerAccel motion = new PointerAccel();
         private final long touchTime;
         // Physical screen position: gesture thresholds and finger speed are measured here, so
         // they don't depend on the game resolution.
@@ -210,13 +212,12 @@ public class TouchpadView extends View {
         private float rawY;
         private float lastRawX;
         private float lastRawY;
-        private final PointerAccel accel = new PointerAccel(density);
 
         public Finger(float x, float y, long eventTimeMs) {
             startRawX = rawX = lastRawX = x;
             startRawY = rawY = lastRawY = y;
-            accel.reset(eventTimeMs);
-            float[] transformedPoint = XForm.transformPoint(xform, x, y);
+            motion.begin(eventTimeMs);
+            float[] transformedPoint = XForm.transformPoint(xform, x, y, transformed);
             this.fx = this.lastFx = transformedPoint[0];
             this.fy = this.lastFy = transformedPoint[1];
             this.x = (int)transformedPoint[0];
@@ -231,7 +232,7 @@ public class TouchpadView extends View {
             lastRawY = rawY;
             rawX = x;
             rawY = y;
-            float[] transformedPoint = XForm.transformPoint(xform, x, y);
+            float[] transformedPoint = XForm.transformPoint(xform, x, y, transformed);
             fx = transformedPoint[0];
             fy = transformedPoint[1];
             this.x = (int)fx;
@@ -243,8 +244,8 @@ public class TouchpadView extends View {
          * for the whole vector) and returns it as whole pixels in {@link #motion}.
          */
         private void accumulateDelta(long eventTimeMs) {
-            float gain = accel.gain(rawX - lastRawX, rawY - lastRawY, eventTimeMs);
-            motion.add((fx - lastFx) * sensitivity * gain, (fy - lastFy) * sensitivity * gain);
+            motion.add((fx - lastFx) * sensitivity, (fy - lastFy) * sensitivity,
+                    rawX - lastRawX, rawY - lastRawY, eventTimeMs, density);
         }
 
         private boolean isTap() {
@@ -750,24 +751,23 @@ public class TouchpadView extends View {
     private final class MouseDrag {
         private float lastX, lastY;
         private float lastRawX, lastRawY;
-        private final MotionAccumulator motion = new MotionAccumulator();
-        private final PointerAccel accel = new PointerAccel(density);
+        private final PointerAccel motion = new PointerAccel();
 
         MouseDrag(float x, float y) {
-            float[] point = XForm.transformPoint(xform, x, y);
+            float[] point = XForm.transformPoint(xform, x, y, transformed);
             lastX = point[0];
             lastY = point[1];
             lastRawX = x;
             lastRawY = y;
-            accel.reset(android.os.SystemClock.uptimeMillis());
+            motion.begin(android.os.SystemClock.uptimeMillis());
         }
 
         void move(float x, float y) {
-            float[] point = XForm.transformPoint(xform, x, y);
-            float gain = accel.gain(x - lastRawX, y - lastRawY, android.os.SystemClock.uptimeMillis());
+            float[] point = XForm.transformPoint(xform, x, y, transformed);
+            motion.add((point[0] - lastX) * sensitivity, (point[1] - lastY) * sensitivity,
+                    x - lastRawX, y - lastRawY, android.os.SystemClock.uptimeMillis(), density);
             lastRawX = x;
             lastRawY = y;
-            motion.add((point[0] - lastX) * sensitivity * gain, (point[1] - lastY) * sensitivity * gain);
             int dx = motion.x();
             int dy = motion.y();
             lastX = point[0];
@@ -803,7 +803,7 @@ public class TouchpadView extends View {
             return;
         }
         if (!externalMouseAnchored) refreshDesktopTransform();
-        float[] p = XForm.transformPoint(xform, x, y);
+        float[] p = XForm.transformPoint(xform, x, y, transformed);
         if (!externalMouseAnchored) {
             externalMouseAnchored = true;
             externalMouseLastX = p[0];

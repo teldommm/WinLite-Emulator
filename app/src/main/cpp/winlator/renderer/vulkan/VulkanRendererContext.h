@@ -5,6 +5,7 @@
 #include <list>
 #ifdef LUDASHI_NATIVE_X11
 #include "native_composition.h"
+#include "native_present_history.h"
 #include "native_command_cache.h"
 #endif
 #include <cstddef>
@@ -211,9 +212,11 @@ public:
         if (nativeDiagnosticsEnabled == enabled) return;
         nativeDiagnosticsEnabled = enabled;
         nativeMetrics = {};
+        presentHistory.reset();
     }
     bool nativeDiagnosticsEnabled{};
     NativeVulkanMetrics nativeMetrics;
+    NativePresentHistory presentHistory;
     VkRenderPass nativeNoClearPass = VK_NULL_HANDLE;
     void reportNativeMetrics();
     void prepareNativeGpuTiming(uint32_t slot);

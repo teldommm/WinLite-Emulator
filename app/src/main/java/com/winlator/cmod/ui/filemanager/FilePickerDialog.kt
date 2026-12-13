@@ -1,5 +1,6 @@
 package com.winlator.cmod.ui.filemanager
 
+import com.winlator.cmod.core.NativeFileIndex
 import com.winlator.cmod.ui.theme.ThemedDialogActionRow
 import com.winlator.cmod.ui.theme.ThemedDialogButton
 import com.winlator.cmod.ui.theme.DialogButtonTone
@@ -375,7 +376,7 @@ private class FilePickerState(val roots: List<PickerRoot>, start: File) {
 
 private data class ListKey(val path: String, val showAll: Boolean, val root: PickerRoot)
 
-private class PickerEntry(val file: File, val isDirectory: Boolean)
+private class PickerEntry(val file: File, val isDirectory: Boolean, val size: Long, val modified: Long)
 
 private fun listEntries(
     dir: File,
@@ -383,21 +384,15 @@ private fun listEntries(
     showAll: Boolean,
     foldersOnly: Boolean
 ): List<PickerEntry> {
-    val files = dir.listFiles() ?: return emptyList()
-    val result = ArrayList<PickerEntry>(files.size)
-    for (file in files) {
-        if (file.name.startsWith(".")) continue
-        if (file.isDirectory) {
-            result.add(PickerEntry(file, true))
-        } else if (!foldersOnly &&
-            (showAll || extensions.isEmpty() || extensions.contains(file.extension.lowercase(Locale.ROOT)))
-        ) {
-            result.add(PickerEntry(file, false))
-        }
+    val result = ArrayList<PickerEntry>()
+    NativeFileIndex.list(dir, true, foldersOnly) { name, folder, size, modified ->
+        if (folder || showAll || extensions.isEmpty() ||
+            name.substringAfterLast('.', "").lowercase(Locale.ROOT) in extensions
+        ) result.add(PickerEntry(File(dir, name), folder, size, modified))
     }
     result.sortWith(
         compareByDescending<PickerEntry> { it.isDirectory }
-            .thenBy { it.file.name.lowercase(Locale.ROOT) }
+            .thenComparator { a, b -> a.file.name.compareTo(b.file.name, ignoreCase = true) }
     )
     return result
 }
@@ -626,11 +621,11 @@ private fun PickerRow(entry: PickerEntry, onClick: () -> Unit) {
 }
 
 private fun entryDetails(entry: PickerEntry): String {
-    val modified = entry.file.lastModified()
+    val modified = entry.modified
     val date = if (modified <= 0) "" else
         SimpleDateFormat("MMM d, yyyy  h:mm a", Locale.getDefault()).format(Date(modified))
     if (entry.isDirectory) return date
-    val size = formatPickerSize(entry.file.length())
+    val size = formatPickerSize(entry.size)
     return if (date.isEmpty()) size else "$size  •  $date"
 }
 

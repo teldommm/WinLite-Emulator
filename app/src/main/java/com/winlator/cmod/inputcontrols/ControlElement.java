@@ -16,9 +16,9 @@ import android.view.MotionEvent;
 import androidx.core.graphics.ColorUtils;
 
 import com.winlator.cmod.inputcontrols.ControlAppearance.Layer;
-import com.winlator.cmod.core.CubicBezierInterpolator;
+import com.winlator.cmod.math.NativeInput;
 import com.winlator.cmod.math.Mathf;
-import com.winlator.cmod.math.MotionAccumulator;
+import com.winlator.cmod.math.PointerAccel;
 import com.winlator.cmod.widget.InputControlsView;
 import com.winlator.cmod.widget.TouchHaptics;
 import com.winlator.cmod.widget.TouchpadView;
@@ -107,15 +107,13 @@ public class ControlElement {
     private Range range;
     private byte orientation;
     private PointF currentPosition;
-    private final MotionAccumulator trackpadMotion = new MotionAccumulator();
-    // Trackpad with mouse bindings: same velocity-based acceleration as the free touch area.
-    private com.winlator.cmod.math.PointerAccel trackpadAccel;
+    private final PointerAccel trackpadMotion = new PointerAccel();
+    private final float[] stickOutput = new float[6];
     // Trackpad with gamepad bindings (camera): finger velocity (dp/s, smoothed) drives the stick,
     // and a per-frame tick eases it back to centre once the finger stops without lifting.
     public static final float TRACKPAD_FULL_SPEED_DP = 300f;
     private static final float TRACKPAD_STILL_S = 0.03f;
-    private static final float TRACKPAD_DECAY_TAU_S = 0.05f;
-    private float trackpadVelX, trackpadVelY;
+    private final float[] trackpadState = new float[4];
     private long trackpadLastMoveMs;
     private long trackpadLastTickMs;
     private boolean trackpadTickScheduled;
@@ -152,7 +150,6 @@ public class ControlElement {
         if (currentPointerId != -1 && anchorActive) handleTouchMove(currentPointerId, lastFingerX, lastFingerY);
     };
     private RangeScroller scroller;
-    private CubicBezierInterpolator interpolator;
     private Object touchTime;
 
     public ControlElement(InputControlsView inputControlsView) {
@@ -1291,10 +1288,8 @@ public class ControlElement {
                 if (type == Type.TRACKPAD) {
                     if (currentPosition == null) currentPosition = new PointF();
                     currentPosition.set(x, y);
-                    trackpadMotion.reset();
-                    if (trackpadAccel == null) trackpadAccel = new com.winlator.cmod.math.PointerAccel(screenDensity());
-                    trackpadAccel.reset(android.os.SystemClock.uptimeMillis());
-                    trackpadVelX = trackpadVelY = 0;
+                    trackpadMotion.begin(android.os.SystemClock.uptimeMillis());
+                    trackpadState[0] = trackpadState[1] = 0;
                     trackpadLastMoveMs = 0;
                 }
                 invalidateSelf();
@@ -1306,20 +1301,6 @@ public class ControlElement {
 
     private float screenDensity() {
         return inputControlsView.getResources().getDisplayMetrics().density;
-    }
-
-    /** Trackpad (gamepad bindings): current velocity -> radial stick deflection. */
-    private void sendTrackpadStick(Binding firstBinding) {
-        if (interpolator == null) interpolator = new CubicBezierInterpolator();
-        interpolator.set(0.075f, 0.95f, 0.45f, 0.95f);
-        float speed = (float) Math.hypot(trackpadVelX, trackpadVelY);
-        float outX = 0f, outY = 0f;
-        if (speed > 0.001f) {
-            float m = interpolator.getInterpolation(Math.min(1f, speed / TRACKPAD_FULL_SPEED_DP));
-            outX = trackpadVelX / speed * m;
-            outY = trackpadVelY / speed * m;
-        }
-        inputControlsView.handleStickInput(firstBinding, outX, outY);
     }
 
     private void scheduleTrackpadTick() {
@@ -1340,15 +1321,9 @@ public class ControlElement {
         float tickDt = (now - trackpadLastTickMs) / 1000f;
         trackpadLastTickMs = now;
         if ((now - trackpadLastMoveMs) / 1000f > TRACKPAD_STILL_S) {
-            float k = (float) Math.exp(-tickDt / TRACKPAD_DECAY_TAU_S);
-            trackpadVelX *= k;
-            trackpadVelY *= k;
-            if (Math.hypot(trackpadVelX, trackpadVelY) < 5f) {
-                trackpadVelX = trackpadVelY = 0;
-                inputControlsView.handleStickInput(firstBinding, 0f, 0f);
-                return;
-            }
-            sendTrackpadStick(firstBinding);
+            NativeInput.trackpad(trackpadState, 0, 0, tickDt, 1, TRACKPAD_FULL_SPEED_DP, true);
+            inputControlsView.handleStickInput(firstBinding, trackpadState[2], trackpadState[3]);
+            if (trackpadState[0] == 0 && trackpadState[1] == 0) return;
         }
         trackpadTickScheduled = true;
         inputControlsView.postOnAnimation(trackpadTick);
@@ -1364,17 +1339,15 @@ public class ControlElement {
         if (x != 0f) {
             Binding b = getBindingAt(x > 0 ? 1 : 3);
             if (b.isMouseMove()) {
-                int[] dir = InputControlsView.mouseMoveDirection(b);
-                outX += dir[0] * Math.abs(x);
-                outY += dir[1] * Math.abs(x);
+                outX += InputControlsView.mouseDirectionX(b) * Math.abs(x);
+                outY += InputControlsView.mouseDirectionY(b) * Math.abs(x);
             }
         }
         if (y != 0f) {
             Binding b = getBindingAt(y > 0 ? 2 : 0);
             if (b.isMouseMove()) {
-                int[] dir = InputControlsView.mouseMoveDirection(b);
-                outX += dir[0] * Math.abs(y);
-                outY += dir[1] * Math.abs(y);
+                outX += InputControlsView.mouseDirectionX(b) * Math.abs(y);
+                outY += InputControlsView.mouseDirectionY(b) * Math.abs(y);
             }
         }
         inputControlsView.setStickMouse(this, Mathf.clamp(outX, -1, 1), Mathf.clamp(outY, -1, 1));
@@ -1388,6 +1361,13 @@ public class ControlElement {
                getBindingAt(1) == Binding.GAMEPAD_DPAD_RIGHT &&
                getBindingAt(2) == Binding.GAMEPAD_DPAD_DOWN &&
                getBindingAt(3) == Binding.GAMEPAD_DPAD_LEFT;
+    }
+
+    private final boolean[] directionScratch = new boolean[4];
+
+    private boolean[] directions(int mask) {
+        for (int i = 0; i < 4; i++) directionScratch[i] = (mask & (1 << i)) != 0;
+        return directionScratch;
     }
 
     public boolean handleTouchMove(int pointerId, float x, float y) {
@@ -1413,49 +1393,21 @@ public class ControlElement {
                 currentPosition.set(x, y);
             }
             else if (type == Type.STICK) {
-                float cx = stickCenterX(boundingBox);
-                float cy = stickCenterY(boundingBox);
-                float offsetX = x - cx;
-                float offsetY = y - cy;
-
-                if (isDynamicStick() && !inputControlsView.isEditMode()) {
-                    // Follow with slack + smoothing (see followSpeed). While the stick lags
-                    // behind, the finger is past the rim and the output simply stays maxed.
-                    updateDynamicAnchor(x, y, radius);
-                    cx = anchorX;
-                    cy = anchorY;
-                    offsetX = x - cx;
-                    offsetY = y - cy;
-                }
-
-                float distanceSquared = offsetX * offsetX + offsetY * offsetY;
-                if (distanceSquared > radius * radius) {
-                    float clampScale = radius / (float)Math.sqrt(distanceSquared);
-                    offsetX *= clampScale;
-                    offsetY *= clampScale;
-                }
-
-                deltaX = Mathf.clamp(offsetX / radius, -1, 1);
-                deltaY = Mathf.clamp(offsetY / radius, -1, 1);
-            }
-            else {
-                float localX = x - boundingBox.left;
-                float localY = y - boundingBox.top;
-                float offsetX = localX - radius;
-                float offsetY = localY - radius;
-
-                float distanceSquared = offsetX * offsetX + offsetY * offsetY;
-                if (distanceSquared > radius * radius) {
-                    float clampScale = radius / (float)Math.sqrt(distanceSquared);
-                    offsetX *= clampScale;
-                    offsetY *= clampScale;
-                }
-
-                deltaX = Mathf.clamp(offsetX / radius, -1, 1);
-                deltaY = Mathf.clamp(offsetY / radius, -1, 1);
+                if (isDynamicStick() && !inputControlsView.isEditMode()) updateDynamicAnchor(x, y, radius);
+                deltaX = x - stickCenterX(boundingBox);
+                deltaY = y - stickCenterY(boundingBox);
+            } else {
+                deltaX = x - boundingBox.left - radius;
+                deltaY = y - boundingBox.top - radius;
             }
 
             if (type == Type.STICK) {
+                Binding firstBinding = getBindingAt(0);
+                int mask = NativeInput.stick(stickOutput, deltaX, deltaY, radius, STICK_DEAD_ZONE,
+                        STICK_SENSITIVITY, STICK_CROSS_ZONE, InputControlsView.STICK_MOUSE_CURVE,
+                        firstBinding.isGamepad());
+                deltaX = stickOutput[4];
+                deltaY = stickOutput[5];
                 float visualX = stickCenterX(boundingBox) + deltaX * radius;
                 float visualY = stickCenterY(boundingBox) + deltaY * radius;
                 boolean redraw = currentPosition == null ||
@@ -1465,25 +1417,8 @@ public class ControlElement {
                 if (isDynamicStick() && !inputControlsView.isEditMode()) redraw = true;
                 if (currentPosition == null) currentPosition = new PointF();
                 if (redraw) currentPosition.set(visualX, visualY);
-                float adjDeltaX = (Math.abs(deltaX) < Math.abs(deltaY) * STICK_CROSS_ZONE) ? 0 : deltaX;
-                float adjDeltaY = (Math.abs(deltaY) < Math.abs(deltaX) * STICK_CROSS_ZONE) ? 0 : deltaY;
-                
-                Binding firstBinding = getBindingAt(0);
                 if (firstBinding.isGamepad()) {
-                    float magnitude = (float) Math.sqrt(deltaX * deltaX + deltaY * deltaY);
-                    float finalX = 0;
-                    float finalY = 0;
-
-                    if (magnitude > STICK_DEAD_ZONE) {
-                        float normalizedX = deltaX / magnitude;
-                        float normalizedY = deltaY / magnitude;
-                        float scaledMagnitude = Math.max(0, magnitude - 0.01f) * STICK_SENSITIVITY;
-                        scaledMagnitude = Math.min(scaledMagnitude, 1.0f);
-                        finalX = normalizedX * scaledMagnitude;
-                        finalY = normalizedY * scaledMagnitude;
-                    }
-
-                    inputControlsView.handleStickInput(firstBinding, finalX, finalY);
+                    inputControlsView.handleStickInput(firstBinding, stickOutput[0], stickOutput[1]);
                     for (byte i = 0; i < 4; i++) {
                         this.states[i] = true;
                     }
@@ -1491,11 +1426,9 @@ public class ControlElement {
                     // Mouse-move bindings: the raw 2D deflection (no per-axis dead zone and no
                     // cross-zone snapping to the axes, both of which made diagonal aiming coarse)
                     // through the radial dead zone + response curve.
-                    float[] shaped = InputControlsView.shapeStickMouse(deltaX, deltaY);
-                    applyMouseMoveBindings(shaped[0], shaped[1]);
-
-                    // Key bindings keep the axis snapping (right for WASD-style movement).
-                    final boolean[] states = {adjDeltaY <= -STICK_DEAD_ZONE, adjDeltaX >= STICK_DEAD_ZONE, adjDeltaY >= STICK_DEAD_ZONE, adjDeltaX <= -STICK_DEAD_ZONE};
+                    applyMouseMoveBindings(stickOutput[0], stickOutput[1]);
+                    float adjDeltaX = stickOutput[2], adjDeltaY = stickOutput[3];
+                    final boolean[] states = directions(mask);
                     for (byte i = 0; i < 4; i++) {
                         Binding binding = getBindingAt(i);
                         if (binding.isMouseMove()) continue;
@@ -1523,14 +1456,10 @@ public class ControlElement {
                     // snapped it to 0 (a zero-delta event). The tick below eases it back instead.
                     long now = android.os.SystemClock.uptimeMillis();
                     float dt = trackpadLastMoveMs == 0 ? 1f / 60f : (now - trackpadLastMoveMs) / 1000f;
-                    dt = Math.max(0.004f, Math.min(0.05f, dt));
                     trackpadLastMoveMs = now;
-                    float density = screenDensity();
-                    float vx = rawDx / density / dt;
-                    float vy = rawDy / density / dt;
-                    trackpadVelX = trackpadVelX * 0.5f + vx * 0.5f;
-                    trackpadVelY = trackpadVelY * 0.5f + vy * 0.5f;
-                    sendTrackpadStick(firstBinding);
+                    NativeInput.trackpad(trackpadState, rawDx, rawDy, dt, screenDensity(),
+                            TRACKPAD_FULL_SPEED_DP, false);
+                    inputControlsView.handleStickInput(firstBinding, trackpadState[2], trackpadState[3]);
                     scheduleTrackpadTick();
 
                     for (byte i = 0; i < 4; i++) {
@@ -1538,13 +1467,11 @@ public class ControlElement {
                     }
                 } else {
                     
-                    final boolean[] states = {deltaY <= -TRACKPAD_MIN_SPEED, deltaX >= TRACKPAD_MIN_SPEED, deltaY >= TRACKPAD_MIN_SPEED, deltaX <= -TRACKPAD_MIN_SPEED};
+                    final boolean[] states = directions(NativeInput.directions(deltaX, deltaY, TRACKPAD_MIN_SPEED, 0));
                     // Mouse-bound directions move the cursor like a finger on the touch area:
                     // same Cursor Speed and acceleration, with the sub-pixel remainder carried.
                     // (This path used to ignore every speed setting.)
                     float speed = touchpadView.getSensitivity();
-                    if (trackpadAccel == null) trackpadAccel = new com.winlator.cmod.math.PointerAccel(screenDensity());
-                    float gain = trackpadAccel.gain(rawDx, rawDy, android.os.SystemClock.uptimeMillis());
                     float cursorX = 0;
                     float cursorY = 0;
 
@@ -1552,10 +1479,10 @@ public class ControlElement {
                         float value = (i == 1 || i == 3 ? deltaX : deltaY);
                         Binding binding = getBindingAt(i);
                         if (binding == Binding.MOUSE_MOVE_LEFT || binding == Binding.MOUSE_MOVE_RIGHT) {
-                            cursorX = value * speed * gain;
+                            cursorX = value * speed;
                         }
                         else if (binding == Binding.MOUSE_MOVE_UP || binding == Binding.MOUSE_MOVE_DOWN) {
-                            cursorY = value * speed * gain;
+                            cursorY = value * speed;
                         }
                         else {
                             inputControlsView.handleInputEvent(binding, states[i], value);
@@ -1563,7 +1490,7 @@ public class ControlElement {
                         }
                     }
 
-                    trackpadMotion.add(cursorX, cursorY);
+                    trackpadMotion.add(cursorX, cursorY, rawDx, rawDy, android.os.SystemClock.uptimeMillis(), screenDensity());
                     int cursorDx = trackpadMotion.x();
                     int cursorDy = trackpadMotion.y();
 
@@ -1577,16 +1504,17 @@ public class ControlElement {
                 }
             }
             else {
-                final boolean[] states = {deltaY <= -DPAD_DEAD_ZONE, deltaX >= DPAD_DEAD_ZONE, deltaY >= DPAD_DEAD_ZONE, deltaX <= -DPAD_DEAD_ZONE};
-
-                if (usesNativeGamepadDPad()) {
-                    // A direction is kept until the finger is slightly inside its threshold, so
-                    // it doesn't flicker between released and pressed right on the edge.
-                    final float releaseZone = DPAD_DEAD_ZONE - 0.05f;
-                    final boolean up = deltaY <= -(this.states[0] ? releaseZone : DPAD_DEAD_ZONE);
-                    final boolean right = deltaX >= (this.states[1] ? releaseZone : DPAD_DEAD_ZONE);
-                    final boolean down = deltaY >= (this.states[2] ? releaseZone : DPAD_DEAD_ZONE);
-                    final boolean left = deltaX <= -(this.states[3] ? releaseZone : DPAD_DEAD_ZONE);
+                boolean nativePad = usesNativeGamepadDPad();
+                int held = 0;
+                if (nativePad) {
+                    for (int i = 0; i < 4; ++i) if (this.states[i]) held |= 1 << i;
+                }
+                final boolean[] states = directions(NativeInput.dpad(stickOutput, deltaX, deltaY,
+                        radius, DPAD_DEAD_ZONE, held));
+                deltaX = stickOutput[0];
+                deltaY = stickOutput[1];
+                if (nativePad) {
+                    final boolean up = states[0], right = states[1], down = states[2], left = states[3];
                     if (this.states[0] == up && this.states[1] == right &&
                         this.states[2] == down && this.states[3] == left) return true;
 
@@ -1682,7 +1610,7 @@ public class ControlElement {
                 if (type == Type.TRACKPAD) {
                     inputControlsView.removeCallbacks(trackpadTick);
                     trackpadTickScheduled = false;
-                    trackpadVelX = trackpadVelY = 0;
+                    trackpadState[0] = trackpadState[1] = 0;
                     trackpadLastMoveMs = 0;
                 }
                 if ((type == Type.STICK || type == Type.TRACKPAD) && getBindingAt(0).isGamepad()) {

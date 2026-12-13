@@ -20,18 +20,16 @@ add_subdirectory(adrenotools)
 set_property(DIRECTORY PROPERTY COMPILE_OPTIONS "")
 
 add_library(winlator SHARED
-        winlator/vulkan.c
-        winlator/sysvshared_memory.c
-        winlator/xconnector_epoll.c
-        winlator/xinput_stream.c
-        winlator/direct_xinput.c
-        winlator/xoutput_stream.c
-        winlator/thread_affinity.c
+        winlator/vulkan_info.cpp
+        winlator/direct_xinput.cpp
+        winlator/xinput_install.cpp
+        winlator/gamepad_writer.cpp
+        ludashix11/base/owned_descriptor.cpp
         winlator/gpu_turbo.c
-        winlator/gpu_busy.c
 )
 
-target_include_directories(winlator PRIVATE winlator/include)
+target_compile_features(winlator PRIVATE cxx_std_20)
+target_include_directories(winlator PRIVATE winlator/include ludashix11)
 
 # JNI entry points have a fixed (env, obj) signature, so unused parameters are expected.
 target_compile_options(winlator PRIVATE -Wall -Wextra -Wno-unused-parameter)
@@ -128,8 +126,8 @@ set(LUDASHI_VULKAN_SOURCES
         winlator/renderer/vulkan/VulkanRendererFilters.cpp
         winlator/renderer/vulkan/VulkanRendererLsfg.cpp
         winlator/renderer/vulkan/vk_dispatch.c
-        winlator/renderer/vulkan/lsfg/lsfg_dll.c
-        winlator/renderer/vulkan/lsfg/lsfg_jni.c
+        winlator/renderer/vulkan/lsfg/lsfg_dll.cpp
+        winlator/renderer/vulkan/lsfg/lsfg_jni.cpp
         winlator/renderer/vulkan/lsfg/lsfg_common.cpp
         winlator/renderer/vulkan/lsfg/lsfg_shaders.cpp
         winlator/renderer/vulkan/lsfg/lsfg_mipmaps.cpp
@@ -146,6 +144,24 @@ set(LUDASHI_VULKAN_SOURCES
 list(TRANSFORM LUDASHI_VULKAN_SOURCES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
 add_custom_target(ludashi_vulkan_shaders DEPENDS ${VULKAN_SHADER_HEADERS})
 add_subdirectory(ludashix11)
+# Keep the worker and the X11 source frame reader in one shared object.
+target_sources(ludashix11 PRIVATE
+        winlator/thread_affinity.cpp
+        winlator/thread_scanner.cpp
+        winlator/process/process_runtime.cpp
+        winlator/process/supervisor.cpp
+        winlator/process/process_jni.cpp
+        winlator/thread_placement.cpp
+        winlator/thread_hints.cpp
+        winlator/thread_controller_jni.cpp
+        winlator/thread_worker.cpp
+        winlator/input_runtime.cpp
+        winlator/ipc/wine_jni.cpp
+        winlator/input/input_jni.cpp
+        winlator/metrics/sampler.cpp
+        winlator/metrics/kgsl.cpp
+        winlator/metrics/metrics_jni.cpp
+)
 
 # Optional Steam backend (Rust protocol client, libwinlitesteam.so). Packaged through a separate
 # native target so the emulator core never loads Steam as a DT_NEEDED dependency when the
@@ -156,3 +172,6 @@ add_library(steam_optional SHARED steam_optional.c)
 target_link_options(steam_optional PRIVATE "-Wl,--no-as-needed")
 target_link_libraries(steam_optional winlitesteam)
 add_dependencies(steam_optional winlitesteam_rust_build)
+
+add_subdirectory(files)
+add_subdirectory(midi)

@@ -14,7 +14,7 @@ add_library(ludashix11 SHARED
 )
 add_dependencies(ludashix11 ludashi_vulkan_shaders)
 target_compile_features(ludashix11 PRIVATE cxx_std_20)
-target_compile_definitions(ludashix11 PRIVATE FMT_HEADER_ONLY=1 LUDASHI_NATIVE_X11=1 LSFG_DXBC_TRANSLATION=1)
+target_compile_definitions(ludashix11 PRIVATE FMT_HEADER_ONLY=1 LUDASHI_NATIVE_X11=1)
 target_include_directories(ludashix11 PRIVATE
     . include third_party
     .. ../winlator/renderer/vulkan

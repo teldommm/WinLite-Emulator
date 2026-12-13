@@ -1,12 +1,12 @@
 package com.winlator.cmod.ui.filemanager;
 
+import com.winlator.cmod.core.FileTransfer;
+import com.winlator.cmod.core.NativeFileIndex;
 import com.winlator.cmod.ui.UiStrings;
 import com.winlator.cmod.R;
 import android.content.Context;
 import android.content.Intent;
 import android.os.Environment;
-import android.os.Handler;
-import android.os.Looper;
 import android.os.StatFs;
 import android.text.format.Formatter;
 import android.view.View;
@@ -26,17 +26,13 @@ import com.winlator.cmod.ui.ThemedProgressHost;
 import com.winlator.cmod.xenvironment.ImageFs;
 
 import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileOutputStream;
 import java.io.FileWriter;
 import java.io.IOException;
 import java.io.PrintWriter;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
-import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 
 // File Manager screen logic — formerly FileManagerFragment. Same behaviour; it is now a plain
@@ -60,7 +56,7 @@ public class FileManagerController {
     private File clipboardFile = null;
     private boolean isCutOperation = false;
     private View progressOverlay;
-    private boolean isOperationCancelled = false;
+    private volatile boolean isOperationCancelled = false;
 
     // A folder another screen asked to show (the game page's "Open saves folder"); taken by the
     // next refresh, i.e. when the File Manager tab is shown.
@@ -217,25 +213,9 @@ public class FileManagerController {
     }
 
     private List<FileEntryUiModel> buildEntries(File dir) {
-        File[] files = dir.listFiles();
-        List<File> fileList = new ArrayList<>();
-        if (files != null) fileList.addAll(Arrays.asList(files));
-
-        Collections.sort(fileList, (f1, f2) -> {
-            if (f1.isDirectory() && !f2.isDirectory()) return -1;
-            if (!f1.isDirectory() && f2.isDirectory()) return 1;
-            if (!f1.isDirectory() && !f2.isDirectory()) {
-                boolean isExe1 = isExecutable(f1);
-                boolean isExe2 = isExecutable(f2);
-                if (isExe1 && !isExe2) return -1;
-                if (!isExe1 && isExe2) return 1;
-            }
-            return f1.getName().compareToIgnoreCase(f2.getName());
-        });
-
         List<FileEntryUiModel> result = new ArrayList<>();
-        for (File file : fileList) {
-            boolean isDir = file.isDirectory();
+        NativeFileIndex.list(dir, false, false, (name, isDir, size, modified) -> {
+            File file = new File(dir, name);
             boolean executable = !isDir && isExecutable(file);
             FileManagerIcon icon;
             String iconCachePath = null;
@@ -243,15 +223,20 @@ public class FileManagerController {
                 icon = FileManagerIcon.FOLDER;
             } else if (executable) {
                 icon = FileManagerIcon.WINE;
-                iconCachePath = getFileIconCacheFile(file).getAbsolutePath();
+                iconCachePath = getFileIconCacheFile(file, size, modified).getAbsolutePath();
             } else {
                 icon = FileManagerIcon.FILE;
             }
             result.add(new FileEntryUiModel(
-                    file.getAbsolutePath(), file.getName(), isDir, executable,
-                    file.length(), file.lastModified(), icon, iconCachePath
+                    file.getAbsolutePath(), name, isDir, executable,
+                    size, modified, icon, iconCachePath
             ));
-        }
+        });
+        result.sort((a, b) -> {
+            if (a.isDirectory() != b.isDirectory()) return a.isDirectory() ? -1 : 1;
+            if (a.isExecutable() != b.isExecutable()) return a.isExecutable() ? -1 : 1;
+            return a.getName().compareToIgnoreCase(b.getName());
+        });
         return result;
     }
 
@@ -679,15 +664,14 @@ public class FileManagerController {
         if (dest.exists()) {
             List<ThemedAlertHost.Option> options = new ArrayList<>();
             options.add(new ThemedAlertHost.Option("Replace", () -> {
-                deleteRecursive(dest);
-                executePaste(source, dest);
+                executePaste(source, dest, true);
             }, true));
             options.add(new ThemedAlertHost.Option("Rename", () ->
-                    executePaste(source, getUniqueDestination(currentDir, source.getName()))));
+                    executePaste(source, getUniqueDestination(currentDir, source.getName()), false)));
             ThemedAlertHost.choice(activity, "File Conflict",
                     "The destination \"" + dest.getName() + "\" already exists.", options, "Cancel");
         } else {
-            executePaste(source, dest);
+            executePaste(source, dest, false);
         }
     }
 
@@ -709,47 +693,30 @@ public class FileManagerController {
         return dest;
     }
 
-    private void executePaste(File source, File dest) {
-        if (isCutOperation && source.renameTo(dest)) {
-            WinToast.show(activity, UiStrings.get(R.string.ui_moved_instantly), Toast.LENGTH_SHORT);
-            finishPaste(true);
-            return;
-        }
-
-        showProgressDialog(isCutOperation ? "Moving..." : "Copying...");
+    private void executePaste(File source, File dest, boolean replace) {
+        final boolean move = isCutOperation;
         isOperationCancelled = false;
+        showProgressDialog(move ? "Moving..." : "Copying...");
         new Thread(() -> {
+            String failure = null;
+            boolean completed = false;
             try {
-                long totalBytes = getFolderSize(source);
-                AtomicLong copiedBytes = new AtomicLong(0);
-                copyRecursiveWithProgress(source, dest, totalBytes, copiedBytes);
-                if (isCutOperation && !isOperationCancelled) {
-                    long srcSize = getFolderSize(source);
-                    long dstSize = getFolderSize(dest);
-                    if (srcSize > 0 && srcSize == dstSize && source.canRead()) deleteRecursive(source);
-                    else throw new IOException("Safety Stop: Sizes mismatch (" + srcSize + " vs " + dstSize + ") or source unreadable.");
-                }
-                new Handler(Looper.getMainLooper()).post(() -> {
-                    dismissProgressDialog();
-                    if (!isOperationCancelled) {
-                        WinToast.show(activity, UiStrings.get(R.string.ui_success), Toast.LENGTH_SHORT);
-                        finishPaste(isCutOperation);
-                    } else {
-                        WinToast.show(activity, UiStrings.get(R.string.ui_cancelled), Toast.LENGTH_SHORT);
-                        deleteRecursive(dest);
-                        loadDirectory(currentDir);
-                    }
-                });
-            } catch (Exception e) {
-                final String errorMsg = e.getMessage();
-                new Handler(Looper.getMainLooper()).post(() -> {
-                    dismissProgressDialog();
-                    WinToast.show(activity, UiStrings.get(R.string.ui_error_source_preserved, errorMsg), Toast.LENGTH_LONG);
-                    deleteRecursive(dest);
-                    loadDirectory(currentDir);
-                });
+                completed = FileTransfer.paste(source, dest, move, replace,
+                        () -> isOperationCancelled, this::updateProgress);
+            } catch (IOException | RuntimeException error) {
+                failure = error.getMessage();
+                if (failure == null) failure = error.toString();
             }
-        }).start();
+            final String message = failure;
+            final boolean success = completed;
+            activity.runOnUiThread(() -> {
+                dismissProgressDialog();
+                if (message != null) WinToast.show(activity, message, Toast.LENGTH_LONG);
+                else WinToast.show(activity, UiStrings.get(success ? R.string.ui_success : R.string.ui_cancelled),
+                        Toast.LENGTH_SHORT);
+                finishPaste(success && move);
+            });
+        }, "WinLite-transfer").start();
     }
 
     private void finishPaste(boolean clearClipboard) {
@@ -771,67 +738,7 @@ public class FileManagerController {
     private void updateProgress(long current, long total) {
         int percent = total > 0 ? (int) ((current * 100) / total) : 0;
         final String status = formatSize(current) + " / " + formatSize(total);
-        new Handler(Looper.getMainLooper()).post(() -> ThemedProgressHost.update(progressOverlay, percent, status));
-    }
-
-    private long getFolderSize(File file) {
-        long size = 0;
-        if (file.isDirectory()) {
-            File[] files = file.listFiles();
-            if (files != null) for (File child : files) size += getFolderSize(child);
-        } else {
-            size = file.length();
-        }
-        return size;
-    }
-
-    private void copyRecursiveWithProgress(File src, File dst, long totalBytes, AtomicLong copiedBytes) throws IOException {
-        if (isOperationCancelled) return;
-        if (src.isDirectory()) {
-            if (!dst.exists() && !dst.mkdirs()) throw new IOException("Failed to create dir: " + dst.getName());
-            String[] children = src.list();
-            if (children != null) {
-                for (String child : children) {
-                    copyRecursiveWithProgress(new File(src, child), new File(dst, child), totalBytes, copiedBytes);
-                }
-            }
-        } else {
-            copyFileSafe(src, dst, totalBytes, copiedBytes);
-        }
-    }
-
-    private void copyFileSafe(File source, File dest, long totalBytes, AtomicLong totalCopied) throws IOException {
-        FileInputStream in = null;
-        FileOutputStream out = null;
-        try {
-            in = new FileInputStream(source);
-            out = new FileOutputStream(dest);
-            byte[] buffer = new byte[8192];
-            int len;
-            long oneMb = 1024 * 1024;
-
-            while ((len = in.read(buffer)) > 0) {
-                if (isOperationCancelled) break;
-                out.write(buffer, 0, len);
-                long oldTotal = totalCopied.get();
-                long newTotal = totalCopied.addAndGet(len);
-                if ((newTotal / oneMb) > (oldTotal / oneMb)) updateProgress(newTotal, totalBytes);
-            }
-            out.flush();
-            out.getFD().sync();
-        } finally {
-            if (in != null) in.close();
-            if (out != null) out.close();
-        }
-    }
-
-    private boolean deleteRecursive(File fileOrDirectory) {
-        boolean allDeleted = true;
-        if (fileOrDirectory.isDirectory()) {
-            File[] children = fileOrDirectory.listFiles();
-            if (children != null) for (File child : children) allDeleted &= deleteRecursive(child);
-        }
-        return fileOrDirectory.delete() && allDeleted;
+        activity.runOnUiThread(() -> ThemedProgressHost.update(progressOverlay, percent, status));
     }
 
     private void renameFile(File file) {
@@ -863,7 +770,7 @@ public class FileManagerController {
 
     private void confirmDelete(File file) {
         ThemedAlertHost.confirm(activity, "Delete", "Are you sure you want to delete " + file.getName() + "?", "Delete", () -> {
-            boolean deleted = deleteRecursive(file);
+            boolean deleted = FileUtils.delete(file);
             loadDirectory(currentDir);
             if (deleted) WinToast.show(activity, UiStrings.get(R.string.ui_deleted_file, file.getName()), Toast.LENGTH_SHORT);
             else WinToast.show(activity, UiStrings.get(R.string.ui_couldnt_delete_file, file.getName()), Toast.LENGTH_LONG);
@@ -917,11 +824,11 @@ public class FileManagerController {
         return name;
     }
 
-    private File getFileIconCacheFile(File file) {
+    private File getFileIconCacheFile(File file, long size, long modified) {
         File cacheDir = new File(activity.getCacheDir(), "file-manager-icons");
         if (!cacheDir.exists()) cacheDir.mkdirs();
         String source = normalizeFilePath(file.getAbsolutePath());
-        String key = Integer.toHexString(source.hashCode()) + "-" + file.length() + "-" + file.lastModified();
+        String key = Integer.toHexString(source.hashCode()) + "-" + size + "-" + modified;
         return new File(cacheDir, key + ".png");
     }
 

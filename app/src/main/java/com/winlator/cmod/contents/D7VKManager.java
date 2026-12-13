@@ -8,14 +8,8 @@ import com.winlator.cmod.container.Container;
 import com.winlator.cmod.core.FileUtils;
 import com.winlator.cmod.core.WineInfo;
 
-import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
-import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
-import org.apache.commons.compress.compressors.zstandard.ZstdCompressorInputStream;
-
-import java.io.BufferedOutputStream;
+import com.winlator.cmod.core.TarCompressorUtils;
 import java.io.File;
-import java.io.FileOutputStream;
-import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -178,37 +172,7 @@ public final class D7VKManager {
         FileUtils.delete(destination);
         if (!destination.mkdirs() && !destination.isDirectory()) return false;
 
-        try {
-            File canonicalRoot = destination.getCanonicalFile();
-            try (InputStream raw = context.getAssets().open(BUNDLED_ASSET);
-                 ZstdCompressorInputStream zstd = new ZstdCompressorInputStream(raw);
-                 TarArchiveInputStream tar = new TarArchiveInputStream(zstd)) {
-                TarArchiveEntry entry;
-                byte[] buffer = new byte[64 * 1024];
-
-                while ((entry = (TarArchiveEntry) tar.getNextEntry()) != null) {
-                    if (!tar.canReadEntryData(entry)) continue;
-                    File output = new File(destination, entry.getName()).getCanonicalFile();
-                    if (!output.toPath().startsWith(canonicalRoot.toPath())) return false;
-
-                    if (entry.isDirectory()) {
-                        if (!output.isDirectory() && !output.mkdirs()) return false;
-                    } else {
-                        if (entry.isSymbolicLink() || entry.isLink()) return false;
-                        File parent = output.getParentFile();
-                        if (parent != null && !parent.isDirectory() && !parent.mkdirs()) return false;
-                        try (BufferedOutputStream out = new BufferedOutputStream(new FileOutputStream(output))) {
-                            int read;
-                            while ((read = tar.read(buffer)) != -1) out.write(buffer, 0, read);
-                        }
-                    }
-                }
-            }
-
-            return new File(destination, "syswow64/ddraw.dll").isFile();
-        } catch (Exception e) {
-            Log.e("D7VK", "Unable to extract bundled D7VK " + BUNDLED_VERSION, e);
-            return false;
-        }
+        return TarCompressorUtils.extractRegularAsset(TarCompressorUtils.Type.ZSTD, context,
+                BUNDLED_ASSET, destination) && new File(destination, "syswow64/ddraw.dll").isFile();
     }
 }

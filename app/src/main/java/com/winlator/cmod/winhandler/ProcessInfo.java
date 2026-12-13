@@ -1,34 +1,41 @@
 package com.winlator.cmod.winhandler;
 
+import android.graphics.Bitmap;
 import com.winlator.cmod.core.StringUtils;
+import com.winlator.cmod.ui.ProcessRowData;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 
-import java.util.ArrayList;
+/** Immutable row retained for as long as its guest data and icon stay unchanged. */
+final class ProcessInfo {
+    static final int SIZE = 58;
+    private final String name;
+    private final long memory;
+    private final int affinity;
+    private final boolean wow64;
+    private final Bitmap icon;
+    final ProcessRowData row;
 
-public class ProcessInfo {
-    public final int pid;
-    public final String name;
-    public final long memoryUsage;
-    public final int affinityMask;
-    public final boolean wow64Process;
-
-    public ProcessInfo(int pid, String name, long memoryUsage, int affinityMask, boolean wow64Process) {
-        this.pid = pid;
+    private ProcessInfo(int pid, String name, long memory, int affinity, boolean wow64, Bitmap icon) {
         this.name = name;
-        this.memoryUsage = memoryUsage;
-        this.affinityMask = affinityMask;
-        this.wow64Process = wow64Process;
+        this.memory = memory;
+        this.affinity = affinity;
+        this.wow64 = wow64;
+        this.icon = icon;
+        String label = memory < 0 || memory >= (1L << 50) ? "—" : StringUtils.formatBytes(memory);
+        row = new ProcessRowData(pid, name, wow64 ? name + " *32" : name,
+                "PID: " + pid, label, affinity, icon);
     }
 
-    public String getFormattedMemoryUsage() {
-        return StringUtils.formatBytes(memoryUsage);
-    }
-
-    public String getCPUList() {
-        int numProcessors = Runtime.getRuntime().availableProcessors();
-        ArrayList<String> cpuList = new ArrayList<>();
-        for (byte i = 0; i < numProcessors; i++) {
-            if ((affinityMask & (1 << i)) != 0) cpuList.add(String.valueOf(i));
-        }
-        return String.join(",", cpuList.toArray(new String[0]));
+    static ProcessInfo read(ByteBuffer data, int offset, int pid, Bitmap icon, ProcessInfo old) {
+        long memory = data.getLong(offset + 13);
+        int affinity = data.getInt(offset + 21);
+        boolean wow64 = data.get(offset + 25) == 1;
+        int start = offset + 26, end = start;
+        while (end < offset + SIZE && data.get(end) != 0) ++end;
+        String name = new String(data.array(), start, end - start, StandardCharsets.UTF_8);
+        if (old != null && old.memory == memory && old.affinity == affinity &&
+                old.wow64 == wow64 && old.icon == icon && old.name.equals(name)) return old;
+        return new ProcessInfo(pid, name, memory, affinity, wow64, icon);
     }
 }

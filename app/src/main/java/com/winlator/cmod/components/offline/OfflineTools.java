@@ -33,19 +33,4 @@ public abstract class OfflineTools {
         Collections.sort(out);
         return out;
     }
-
-    /** Deletes [root] and everything under it, never following a symbolic link out of it. */
-    public static void deleteTree(File root) {
-        if (root == null) return;
-        try {
-            if (Files.isSymbolicLink(root.toPath())) {
-                Files.deleteIfExists(root.toPath());
-                return;
-            }
-        } catch (IOException ignored) {
-        }
-        File[] children = root.listFiles();
-        if (children != null) for (File c : children) deleteTree(c);
-        root.delete();
-    }
 }

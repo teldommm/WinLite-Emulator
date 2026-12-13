@@ -2,13 +2,10 @@ package com.winlator.cmod.lsfg;
 
 import android.content.Context;
 import android.net.Uri;
-import android.util.Log;
 
+import com.winlator.cmod.core.FileUtils;
 import java.io.File;
-import java.io.FileOutputStream;
-import java.io.IOException;
-import java.io.InputStream;
-import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 
 public final class LosslessScaling {
     public static final int STATUS_OK = 0;
@@ -25,7 +22,6 @@ public final class LosslessScaling {
     public static final int VARIANT_FP32 = 2;
     public static final int VARIANT_DXBC = 3;
 
-    private static final String TAG = "LosslessScaling";
     private static final String STORE_DIR = "lsfg";
     private static final String CACHE_FP32 = "shaders-fp32.cache";
     private static final String CACHE_FP16 = "shaders-fp16.cache";
@@ -55,13 +51,13 @@ public final class LosslessScaling {
     public static int getStatus(Context context, boolean preferFp16) {
         File cache = resolveCacheFile(context, preferFp16);
         if (cache == null) return STATUS_NOT_INSTALLED;
-        return nativeInspectCache(cache.getAbsolutePath());
+        return nativeInspect(path(cache)) & 0xff;
     }
 
     public static int getVariant(Context context, boolean preferFp16) {
         File cache = resolveCacheFile(context, preferFp16);
         if (cache == null) return VARIANT_NONE;
-        return nativeCacheVariant(cache.getAbsolutePath());
+        return nativeInspect(path(cache)) >>> 8;
     }
 
     public static String variantName(int variant) {
@@ -78,35 +74,7 @@ public final class LosslessScaling {
         File store = getStoreDir(context);
         if (!store.isDirectory() && !store.mkdirs()) return STATUS_CACHE_UNUSABLE;
 
-        File pending32 = new File(store, CACHE_FP32 + ".pending");
-        File pending16 = new File(store, CACHE_FP16 + ".pending");
-        deleteQuietly(pending32);
-        deleteQuietly(pending16);
-        try {
-            int status = nativeBuildCache(dll.getAbsolutePath(), pending32.getAbsolutePath(), false);
-            if (status != STATUS_OK) return status;
-            int variant = nativeCacheVariant(pending32.getAbsolutePath());
-            if (variant == VARIANT_DXBC) {
-                if (!pending32.renameTo(getCacheFile(context, false))) return STATUS_CACHE_UNUSABLE;
-                deleteQuietly(getCacheFile(context, true));
-                return STATUS_OK;
-            }
-            boolean onlyFp16 = variant == VARIANT_FP16;
-            if (onlyFp16) {
-                if (!pending32.renameTo(getCacheFile(context, true))) return STATUS_CACHE_UNUSABLE;
-                deleteQuietly(getCacheFile(context, false));
-                return STATUS_OK;
-            }
-            boolean hasFp16 = nativeBuildCache(dll.getAbsolutePath(), pending16.getAbsolutePath(), true) == STATUS_OK
-                    && nativeCacheVariant(pending16.getAbsolutePath()) == VARIANT_FP16;
-            if (!pending32.renameTo(getCacheFile(context, false))) return STATUS_CACHE_UNUSABLE;
-            if (hasFp16 && pending16.renameTo(getCacheFile(context, true))) return STATUS_OK;
-            deleteQuietly(getCacheFile(context, true));
-            return STATUS_OK;
-        } finally {
-            deleteQuietly(pending32);
-            deleteQuietly(pending16);
-        }
+        return nativeInstall(path(dll), path(store));
     }
 
     public static synchronized int installFrom(Context context, Uri uri) {
@@ -119,41 +87,17 @@ public final class LosslessScaling {
         }
 
         try {
-            copyToFile(context, uri, staged);
-        } catch (IOException | SecurityException e) {
-            deleteQuietly(staged);
-            Log.w(TAG, "Unable to stage the selected file", e);
-            return STATUS_UNREADABLE_FILE;
-        }
-
-        try {
+            if (!FileUtils.copy(context, uri, staged)) return STATUS_UNREADABLE_FILE;
             return installFrom(context, staged);
         } finally {
-            deleteQuietly(staged);
+            staged.delete();
         }
     }
 
-    private static void copyToFile(Context context, Uri uri, File destination) throws IOException {
-        try (InputStream input = context.getContentResolver().openInputStream(uri)) {
-            if (input == null) throw new IOException("openInputStream returned null");
-            try (OutputStream output = new FileOutputStream(destination)) {
-                byte[] buffer = new byte[64 * 1024];
-                int read;
-                while ((read = input.read(buffer)) > 0) output.write(buffer, 0, read);
-                output.flush();
-            }
-        }
+    private static byte[] path(File file) {
+        return file.getAbsolutePath().getBytes(StandardCharsets.UTF_8);
     }
 
-    private static boolean deleteQuietly(File file) {
-        return file != null && file.isFile() && file.delete();
-    }
-
-    private static native int nativeBuildCache(String dllPath, String cachePath,
-                                               boolean preferFp16);
-
-    private static native int nativeInspectCache(String cachePath);
-
-    private static native int nativeCacheVariant(String cachePath);
-
+    private static native int nativeInstall(byte[] dll, byte[] directory);
+    private static native int nativeInspect(byte[] cache);
 }

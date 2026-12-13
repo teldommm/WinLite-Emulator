@@ -1,14 +1,14 @@
 package com.winlator.cmod.components
 
 import android.util.Log
-import com.winlator.cmod.components.offline.OfflineTools
+import com.winlator.cmod.core.FileUtils
 import com.winlator.cmod.components.offline.PrefixPlacer
+import com.winlator.cmod.components.offline.RegValue
 import com.winlator.cmod.components.offline.WineRegistryFile
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.nio.file.Files
-import java.nio.file.Paths
 import java.nio.file.StandardCopyOption
 import java.util.Locale
 
@@ -62,11 +62,8 @@ object ComponentUndo {
         internal val json: JSONObject = read(dir)
             ?: JSONObject().put("version", 1).put("name", name).put("seq",
                 maxOf(System.currentTimeMillis(), (all(root).maxOfOrNull { it.optLong("seq") } ?: 0L) + 1L))
-        // The registry as it was when the journal opened; compared with the files at close.
-        private val before: RegState? = RegState.read(wine)
         // The files written while open, whose size and time are noted at close.
         private val touched = HashSet<String>()
-        private val claimedRegistry = HashSet<String>()
         private var closed = false
 
         internal fun obj(key: String): JSONObject = json.optJSONObject(key) ?: JSONObject().also { json.put(key, it) }
@@ -84,6 +81,7 @@ object ComponentUndo {
          * noted. Returns true when it was noted now.
          */
         fun beforeWrite(target: File): Boolean {
+            check(!closed)
             val rel = relOf(target) ?: return false
             touched += rel
             val files = obj("files")
@@ -116,10 +114,6 @@ object ComponentUndo {
             }
         }
 
-        fun claimRegistry(hive: String, key: String, name: String) {
-            claimedRegistry += ident(hive, key, name)
-        }
-
         /** Undoes [beforeWrite] for a write that failed. */
         internal fun forget(target: File) {
             val rel = relOf(target) ?: return
@@ -136,44 +130,75 @@ object ComponentUndo {
             try {
                 Files.createLink(copy.toPath(), target.toPath())
             } catch (e: Exception) {
-                target.copyTo(copy, overwrite = true)
+                check(FileUtils.copy(target, copy)) { "Cannot back up $target" }
             }
             return id
         }
 
-        /** Notes what the files are now and what the registry changed, and saves. Safe to call twice. */
-        fun close() {
-            if (closed) return
-            closed = true
-            try {
-                val files = obj("files")
-                for (rel in touched) files.optJSONObject(rel)?.let { stamp(it, File(wine, rel)) }
-                before?.let { b -> RegState.read(wine)?.let { after -> record(b, after) } }
-                save()
-            } catch (e: Exception) {
-                Log.e(TAG, "close $name", e)
-            }
+        private fun stampFiles() {
+            val files = obj("files")
+            for (rel in touched) files.optJSONObject(rel)?.let { stamp(it, File(wine, rel)) }
         }
 
-        /** Notes how the registry went from [before] to [after]: every value this install changed. */
-        internal fun record(before: RegState, after: RegState) {
-            val registry = obj("registry")
-            for ((id, v) in after.values) {
-                val was = before.values[id]?.get(3)
-                if (was == v[3] && id !in claimedRegistry) continue
-                note(registry, id, v[0], v[1], v[2], was, v[3])
+        fun close() {
+            if (closed) return
+            stampFiles()
+            save()
+            closed = true
+        }
+
+        /** Final install step. Save the undo journal before publishing the edited hive. */
+        fun commitRegistry(edits: List<RegValue>) {
+            check(!closed)
+            if (edits.isEmpty()) return close()
+            val hive = edits.first().hive
+            val file = when (hive) {
+                "HKCU" -> File(wine, "user.reg")
+                "HKLM" -> File(wine, "system.reg")
+                else -> error("Unsupported Wine hive $hive")
             }
-            for ((id, v) in before.values) {
-                if (after.values.containsKey(id)) continue
-                note(registry, id, v[0], v[1], v[2], v[3], null)
-            }
-            val keys = arr("keys")
-            for ((id, k) in after.keys) {
-                if (before.keys.containsKey(id)) continue
-                val known = (0 until keys.length()).any { i ->
-                    keys.getJSONObject(i).let { "${it.optString("hive")}\t${it.optString("key").lowercase(Locale.ROOT)}" == id }
+            stampFiles()
+            // Only a reinstall has prior ownership records to restore on a failed commit.
+            val priorValues = json.optJSONObject("registry")
+            val priorKeys = json.optJSONArray("keys")
+            try {
+                WineRegistryFile.transact(file, edits) { rows ->
+                    if (priorValues != null) {
+                        val copy = JSONObject()
+                        priorValues.keys().forEach { id -> copy.put(id, priorValues.get(id)) }
+                        json.put("registry", copy)
+                    }
+                    if (priorKeys != null) {
+                        val copy = JSONArray()
+                        for (i in 0 until priorKeys.length()) copy.put(priorKeys.get(i))
+                        json.put("keys", copy)
+                    }
+                    val registry = obj("registry")
+                    val keys = arr("keys")
+                    val known = HashSet<String>()
+                    for (i in 0 until keys.length()) {
+                        val item = keys.getJSONObject(i)
+                        if (item.getString("hive") == hive) known += item.getString("key").lowercase(Locale.ROOT)
+                    }
+                    for (i in rows.indices step 4) {
+                        val key = rows[i]
+                        val valueName = rows[i + 1]
+                        if (valueName == null) {
+                            if (known.add(key.lowercase(Locale.ROOT)))
+                                keys.put(JSONObject().put("hive", hive).put("key", key))
+                        } else {
+                            val id = ident(hive, key, valueName)
+                            note(registry, id, hive, key, valueName, rows[i + 2], rows[i + 3])
+                        }
+                    }
+                    save()
                 }
-                if (!known) keys.put(JSONObject().put("hive", k.first).put("key", k.second))
+                closed = true
+            } catch (failure: Exception) {
+                json.put("registry", priorValues ?: JSONObject())
+                json.put("keys", priorKeys ?: JSONArray())
+                runCatching { save(); closed = true }.onFailure { failure.addSuppressed(it) }
+                throw failure
             }
         }
 
@@ -181,7 +206,8 @@ object ComponentUndo {
         private fun note(registry: JSONObject, id: String, hive: String, key: String, name: String, prev: String?, set: String?) {
             val known = registry.optJSONObject(id)
             if (known != null) {
-                known.put("set", set ?: JSONObject.NULL)
+                registry.put(id, JSONObject(known, arrayOf("hive", "key", "name", "prev"))
+                    .put("set", set ?: JSONObject.NULL))
                 return
             }
             registry.put(id, JSONObject().put("hive", hive).put("key", key).put("name", name)
@@ -226,46 +252,50 @@ object ComponentUndo {
         }
 
         val regs = HashMap<String, WineRegistryFile>()
-        fun reg(hive: String): WineRegistryFile? {
-            regs[hive]?.let { return it }
-            val file = File(wine, if (hive == "HKLM") "system.reg" else "user.reg")
-            if (!file.isFile) return null
-            return WineRegistryFile(file).also { regs[hive] = it }
-        }
-        for (id in registry.keys().asSequence().toList()) {
-            val entry = registry.getJSONObject(id)
-            val heir = later.firstOrNull { it.optJSONObject("registry")?.has(id) == true }
-            if (heir != null) {
-                heir.getJSONObject("registry").getJSONObject(id).put("prev", entry.opt("prev") ?: JSONObject.NULL)
-                handed += heir
-            } else {
-                val r = reg(entry.optString("hive"))
-                val key = entry.optString("key")
-                val valueName = entry.optString("name")
-                val set = if (entry.isNull("set")) null else entry.optString("set")
-                val prev = if (entry.isNull("prev")) null else entry.optString("prev")
-                if (r == null || r.get(key, valueName) != set) left++ else r.put(key, valueName, prev)
+        try {
+            fun reg(hive: String): WineRegistryFile? {
+                regs[hive]?.let { return it }
+                val file = File(wine, if (hive == "HKLM") "system.reg" else "user.reg")
+                if (!file.isFile) return null
+                return WineRegistryFile(file).also { regs[hive] = it }
             }
-            if (++done % 25 == 0) onProgress(done.toFloat() / total)
-        }
-        val keys = json.optJSONArray("keys") ?: JSONArray()
-        val made = (0 until keys.length()).map { keys.getJSONObject(it) }.sortedByDescending { it.optString("key").length }
-        for (k in made) {
-            val r = reg(k.optString("hive")) ?: continue
-            val key = k.optString("key")
-            if (r.removeKeyIfEmpty(key)) continue
-            // Still holds another component's values: it goes when that one does.
-            val lower = key.lowercase(Locale.ROOT)
-            val heir = later.firstOrNull { h ->
-                val values = h.optJSONObject("registry") ?: return@firstOrNull false
-                values.keys().asSequence().any { id -> values.getJSONObject(id).optString("key").lowercase(Locale.ROOT).let { it == lower || it.startsWith("$lower\\") } }
+            for (id in registry.keys().asSequence().toList()) {
+                val entry = registry.getJSONObject(id)
+                val heir = later.firstOrNull { it.optJSONObject("registry")?.has(id) == true }
+                if (heir != null) {
+                    heir.getJSONObject("registry").getJSONObject(id).put("prev", entry.opt("prev") ?: JSONObject.NULL)
+                    handed += heir
+                } else {
+                    val r = reg(entry.optString("hive"))
+                    val key = entry.optString("key")
+                    val valueName = entry.optString("name")
+                    val set = if (entry.isNull("set")) null else entry.optString("set")
+                    val prev = if (entry.isNull("prev")) null else entry.optString("prev")
+                    if (r == null || r.get(key, valueName) != set) left++ else r.put(key, valueName, prev)
+                }
+                if (++done % 25 == 0) onProgress(done.toFloat() / total)
             }
-            if (heir != null) {
-                (heir.optJSONArray("keys") ?: JSONArray().also { heir.put("keys", it) }).put(JSONObject(k.toString()))
-                handed += heir
+            val keys = json.optJSONArray("keys") ?: JSONArray()
+            val made = (0 until keys.length()).map { keys.getJSONObject(it) }.sortedByDescending { it.optString("key").length }
+            for (k in made) {
+                val r = reg(k.optString("hive")) ?: continue
+                val key = k.optString("key")
+                if (r.removeKeyIfEmpty(key)) continue
+                // Still holds another component's values: it goes when that one does.
+                val lower = key.lowercase(Locale.ROOT)
+                val heir = later.firstOrNull { h ->
+                    val values = h.optJSONObject("registry") ?: return@firstOrNull false
+                    values.keys().asSequence().any { id -> values.getJSONObject(id).optString("hive") == k.optString("hive") && values.getJSONObject(id).optString("key").lowercase(Locale.ROOT).let { it == lower || it.startsWith("$lower\\") } }
+                }
+                if (heir != null) {
+                    (heir.optJSONArray("keys") ?: JSONArray().also { heir.put("keys", it) }).put(JSONObject(k.toString()))
+                    handed += heir
+                }
             }
+            regs.values.forEach { it.save() }
+        } finally {
+            regs.values.forEach { it.close() }
         }
-        regs.values.forEach { runCatching { it.save() } }
 
         val dirs = json.optJSONArray("dirs") ?: JSONArray()
         val folders = (0 until dirs.length()).map { dirs.getString(it) }.sortedByDescending { it.length }
@@ -284,12 +314,11 @@ object ComponentUndo {
             }
         }
         for (h in handed) write(File(dirOf(root, h.optString("name")), JOURNAL), h.toString(1))
-        OfflineTools.deleteTree(dir)
+        check(FileUtils.delete(dir)) { "Could not remove journal for $name" }
         onProgress(1f)
 
         val notes = ArrayList<String>()
         if (left > 0) notes += "$left file(s) or registry value(s) changed since it went in were left as they are"
-        Log.i(TAG, "reverted $name: ${files.length()} file(s), ${registry.length()} value(s), $left left")
         return notes
     }
 
@@ -331,9 +360,8 @@ object ComponentUndo {
                 Files.move(backup.toPath(), path, StandardCopyOption.REPLACE_EXISTING)
             }
             entry.has("link") -> {
-                Files.deleteIfExists(path)
                 f.parentFile?.mkdirs()
-                Files.createSymbolicLink(path, Paths.get(entry.getString("link")))
+                check(FileUtils.symlink(entry.getString("link"), f.absolutePath)) { "Cannot restore link $rel" }
             }
             // The original's copy went missing: what is there now stays.
             backup != null -> return false
@@ -343,28 +371,6 @@ object ComponentUndo {
     }
 
     // ---- helpers ----------------------------------------------------------------------------------
-
-    /** The prefix's registry values and keys, by ident: values [hive, key, name, line(s)], keys hive to key. */
-    internal class RegState(val values: Map<String, Array<String>>, val keys: Map<String, Pair<String, String>>) {
-        companion object {
-            fun read(wine: File): RegState? = read(File(wine, "system.reg"), File(wine, "user.reg"))
-
-            fun read(system: File, user: File): RegState? = try {
-                val values = HashMap<String, Array<String>>()
-                val keys = HashMap<String, Pair<String, String>>()
-                for ((hive, file) in listOf("HKLM" to system, "HKCU" to user)) {
-                    if (!file.isFile) continue
-                    val reg = WineRegistryFile(file)
-                    for (k in reg.keys()) keys["$hive\t${k.lowercase(Locale.ROOT)}"] = hive to k
-                    for (v in reg.values()) values[ident(hive, v[0], v[1])] = arrayOf(hive, v[0], v[1], v[2])
-                }
-                RegState(values, keys)
-            } catch (e: Exception) {
-                Log.w(TAG, "registry", e)
-                null
-            }
-        }
-    }
 
     private fun fileHash(file: File): String {
         val digest = java.security.MessageDigest.getInstance("SHA-256")
@@ -404,8 +410,7 @@ object ComponentUndo {
         File(root, DIR).listFiles { f -> f.isDirectory }.orEmpty().mapNotNull { read(it) }
 
     private fun write(file: File, text: String) {
-        val temp = File(file.parentFile, "." + file.name + ".tmp")
-        temp.writeText(text)
-        Files.move(temp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+        if (!FileUtils.writeString(file, text))
+            throw java.io.IOException("Cannot publish journal $file")
     }
 }

@@ -14,6 +14,10 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 
 public class XEnvironment implements Iterable<EnvironmentComponent> {
+    private final Object lifecycle = new Object();
+    private volatile boolean stopped;
+    private boolean starting;
+    private int started;
     private final Context context;
     private final ImageFs imageFs;
     private final ArrayList<EnvironmentComponent> components = new ArrayList<>();
@@ -65,13 +69,37 @@ public class XEnvironment implements Iterable<EnvironmentComponent> {
     }
 
     public void startEnvironmentComponents() {
-        FileUtils.clear(getTmpDir());
-        for (EnvironmentComponent environmentComponent : this) environmentComponent.start();
+        try {
+            synchronized (lifecycle) {
+                if (stopped || starting) return;
+                starting = true;
+                FileUtils.clear(getTmpDir());
+            }
+            for (EnvironmentComponent component : this) {
+                synchronized (lifecycle) {
+                    if (stopped) return;
+                    ++started; // Also clean up a component whose start fails partway through.
+                    component.start();
+                }
+            }
+        } catch (RuntimeException | Error failure) {
+            stopEnvironmentComponents();
+            throw failure;
+        }
     }
 
     public void stopEnvironmentComponents() {
+        stopped = true;
         audioExecutor.shutdownNow();
-        for (EnvironmentComponent environmentComponent : this) environmentComponent.stop();
+        synchronized (lifecycle) {
+            while (started > 0) {
+                try {
+                    components.get(--started).stop();
+                } catch (RuntimeException e) {
+                    android.util.Log.e("XEnvironment", "Component shutdown failed", e);
+                }
+            }
+        }
     }
 
     public void onPause() {

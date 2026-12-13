@@ -916,8 +916,18 @@ void VulkanRendererContext::createSyncObjects() {
     }
 }
 
+#ifdef LUDASHI_NATIVE_X11
+static void logPresentIntervals(const char* sequence) {
+    __android_log_print(ANDROID_LOG_INFO,"Winlator_NativeX11","X11PresentUs %s",sequence);
+}
+#endif
+
 void VulkanRendererContext::cleanupSwapchain() {
 #ifdef LUDASHI_NATIVE_X11
+    if (nativeDiagnosticsEnabled) {
+        presentHistory.flush(logPresentIntervals);
+        presentHistory.reset();
+    }
     // All callers drain GPU work before destroying the swapchain.
     nativeCommands.Clear([&](VkCommandBuffer cb) { vk_.FreeCommandBuffers(device, cmdPool, 1, &cb); });
     for (auto& cb : nativeCursorCommands) if (cb != VK_NULL_HANDLE) {
@@ -1490,6 +1500,7 @@ void VulkanRendererContext::reportNativeMetrics() {
     if (m.window == NativeVulkanMetrics::Clock::time_point{}) m.window = now;
     const double seconds = std::chrono::duration<double>(now - m.window).count();
     if (seconds < 1.) return;
+    presentHistory.flush(logPresentIntervals);
     const auto& s = m.stages;
     __android_log_print(ANDROID_LOG_INFO, "Winlator_NativeX11",
         "X11VulkanMetrics seconds=%.2f frames=%llu opaque=%llu no_clear=%llu "
@@ -1898,6 +1909,8 @@ void VulkanRendererContext::renderFrame() {
     if (nativeTrace) {
         nativeMetrics.RecordStage(NativeVulkanMetrics::Present, nativePresentStart);
         ++nativeMetrics.frames;
+        if (res==VK_SUCCESS || res==VK_SUBOPTIMAL_KHR)
+            presentHistory.record(NativeClock::now(),useFrameGeneration && generatedCount>0,logPresentIntervals);
         reportNativeMetrics();
     }
 #endif
@@ -1988,6 +2001,10 @@ void VulkanRendererContext::renderFrame() {
                 return;
             }
             const bool outputPresented = presentImage(nextIndex, signalSemaphore);
+#ifdef LUDASHI_NATIVE_X11
+            if (nativeTrace && outputPresented)
+                presentHistory.record(NativeClock::now(),output<generatedCount,logPresentIntervals);
+#endif
             if (output < generatedCount && outputPresented)
                 frameGenGeneratedFrames.fetch_add(1, std::memory_order_relaxed);
             if (!outputPresented || recreateSwapchain) break;

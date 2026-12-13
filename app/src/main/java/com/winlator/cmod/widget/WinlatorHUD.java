@@ -1,6 +1,8 @@
 package com.winlator.cmod.widget;
 
 import android.content.Context;
+import com.winlator.cmod.core.NativeMetrics;
+import java.util.concurrent.ScheduledFuture;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
@@ -13,22 +15,15 @@ import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.os.BatteryManager;
 import android.os.Handler;
-import android.os.HandlerThread;
 import android.os.Looper;
-import android.os.Process;
 import android.util.AttributeSet;
 import android.view.MotionEvent;
 import android.view.View;
 
 import com.winlator.cmod.core.CPUStatus;
 import com.winlator.cmod.core.GPUInformation;
-import com.winlator.cmod.core.KgslGpuLoad;
 
-import java.io.BufferedReader;
-import java.io.File;
-import java.io.FileReader;
 import java.util.ArrayList;
-import java.util.LinkedHashSet;
 import java.util.Locale;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -102,54 +97,6 @@ public class WinlatorHUD extends View {
     private static final double GRAPH_LOG_SPAN = Math.log((double) GRAPH_MAX_FPS / GRAPH_MIN_FPS);
     private static final long GRAPH_GAP_NS = 1_000_000_000L;
 
-    private static final String[] GPU_STATIC_PATHS = {
-            "/sys/class/kgsl/kgsl-3d0/gpubusy",
-            "/sys/class/kgsl/kgsl-3d0/gpu_busy_percentage",
-            "/sys/class/kgsl/kgsl-3d0/devfreq/gpu_load",
-            "/sys/class/misc/mali0/device/utilisation",
-            "/sys/class/misc/mali0/device/utilization",
-            "/sys/devices/platform/mali/utilization",
-            "/sys/kernel/gpu/gpu_busy",
-            "/sys/devices/platform/gpusysfs/gpu_busy",
-            "/sys/class/misc/pvrsrvkm/device/utilisation",
-            "/sys/class/pvr/utilisation",
-            "/sys/class/pvr/gpu_utilisation",
-            "/sys/class/drm/card0/device/gpu_busy_percent",
-            "/sys/class/devfreq/gpu/load",
-            "/sys/kernel/ged/hal/gpu_utilization",
-            "/sys/module/ged/parameters/gpu_loading",
-            "/proc/mtk_mali/utilization"
-    };
-
-    private static final String[] GPU_USAGE_FILES = {
-            "gpu_busy_percentage", "gpu_busy_percent", "gpu_load", "utilisation",
-            "utilization", "load", "gpu_busy"
-    };
-    // (Mali's "gpuinfo" used to be read here as a busy-time counter; it is a static description
-    // like "Mali-G710 10 cores r0p0 0xA862", so it produced either nothing or a garbage percent.)
-
-    private static final String[] GPU_NODE_TOKENS = {
-            "gpu", "mali", "g3d", "kgsl", "panfrost", "pvr", "powervr", "xclipse", "sgpu"
-    };
-
-    private static final String[] CURRENT_CHANNELS = {
-            "/sys/class/power_supply/battery/current_now",
-            "/sys/class/power_supply/bms/current_now",
-            "/sys/class/power_supply/main/current_now"
-    };
-
-    private static final String[] VOLTAGE_CHANNELS = {
-            "/sys/class/power_supply/battery/voltage_now",
-            "/sys/class/power_supply/bms/voltage_now",
-            "/sys/class/power_supply/main/voltage_now"
-    };
-
-    private static final String[] POWER_CHANNELS = {
-            "/sys/class/power_supply/battery/power_now",
-            "/sys/class/power_supply/bms/power_now",
-            "/sys/class/power_supply/main/power_now"
-    };
-
     private float TS, TSR, PAD, CORNER;
     private float horizontalGraphWidth, standaloneVerticalGraphWidth;
     private float wHorizontalPercent, wHorizontalTemp, wHorizontalPower;
@@ -218,6 +165,8 @@ public class WinlatorHUD extends View {
                 uiHandler.post(() -> {
                     if (showMask == newMask) return;
                     showMask = newMask;
+                    stopStatsThread();
+                    startStatsThread();
                     refreshAverageText();
                     requestRelayout();
                 });
@@ -256,14 +205,13 @@ public class WinlatorHUD extends View {
     private long touchDownMs = 0;
     private boolean redrawScheduled = false;
 
-    private HandlerThread statsThread = null;
-    private Handler statsHandler = null;
-    private final Runnable statsRunnable = this::doStats;
+    private final long[] metrics = new long[NativeMetrics.COUNT];
+    private ScheduledFuture<?> statsJob;
+    private volatile int statsGeneration;
 
     private final BatteryManager batteryManager;
     private final IntentFilter batteryIntentFilter = new IntentFilter(Intent.ACTION_BATTERY_CHANGED);
 
-    private String[] gpuPaths = new String[0];
     // Read failures are never latched: the old code gave up for good after 3 failed reads and left
     // the last value frozen.
     private int gpuConsecutiveFailures;
@@ -318,7 +266,6 @@ public class WinlatorHUD extends View {
         setPivotY(0f);
 
         initPaints(density);
-        detectGpuPathsOnce();
         detectGpuNameOnce();
         loadPrefs();
         refreshBackendRenderer(false);
@@ -428,60 +375,6 @@ public class WinlatorHUD extends View {
         if (relayout) requestRelayout();
     }
 
-    private void detectGpuPathsOnce() {
-        LinkedHashSet<String> found = new LinkedHashSet<>();
-        for (String path : GPU_STATIC_PATHS) {
-            try {
-                if (new File(path).canRead()) found.add(path);
-            } catch (Exception ignored) {}
-        }
-
-        scanGpuNodesOnce(new File("/sys/class/devfreq"), found);
-        scanGpuNodesOnce(new File("/sys/devices/virtual/devfreq"), found);
-        scanPlatformGpuNodesOnce(new File("/sys/devices/platform"), found);
-
-        gpuPaths = found.toArray(new String[0]);
-    }
-
-    private void scanGpuNodesOnce(File root, LinkedHashSet<String> found) {
-        try {
-            if (!root.isDirectory()) return;
-            File[] nodes = root.listFiles(File::isDirectory);
-            if (nodes == null) return;
-            for (File node : nodes) {
-                if (!looksLikeGpuNode(node.getPath())) continue;
-                addGpuUsageFiles(node, found);
-            }
-        } catch (Exception ignored) {}
-    }
-
-    private void scanPlatformGpuNodesOnce(File root, LinkedHashSet<String> found) {
-        try {
-            if (!root.isDirectory()) return;
-            File[] nodes = root.listFiles(File::isDirectory);
-            if (nodes == null) return;
-            for (File node : nodes) {
-                if (!looksLikeGpuNode(node.getName())) continue;
-                addGpuUsageFiles(node, found);
-            }
-        } catch (Exception ignored) {}
-    }
-
-    private void addGpuUsageFiles(File node, LinkedHashSet<String> found) {
-        for (String fileName : GPU_USAGE_FILES) {
-            File candidate = new File(node, fileName);
-            if (candidate.canRead()) found.add(candidate.getPath());
-        }
-    }
-
-    private boolean looksLikeGpuNode(String path) {
-        String lower = path.toLowerCase(Locale.US);
-        for (String token : GPU_NODE_TOKENS) {
-            if (lower.contains(token)) return true;
-        }
-        return false;
-    }
-
     public void onFrame(long timeNs) {
         if (!rendererActive && !userEnabled) return;
         frameTimes.add(timeNs);
@@ -520,20 +413,6 @@ public class WinlatorHUD extends View {
         onFrame(System.nanoTime());
     }
 
-    private void doStats() {
-        try {
-            readStats();
-        } catch (Exception ignored) {}
-
-        // Reschedule only on the looper this run belongs to: after a stop/start the field may
-        // already point at a new thread, and posting there would start a second cadence.
-        Handler handler = statsHandler;
-        if (userEnabled && handler != null && handler.getLooper() == Looper.myLooper()) {
-            handler.postDelayed(statsRunnable, STATS_INTERVAL_MS);
-        }
-        uiHandler.post(applyStatsRunnable);
-    }
-
     private void applyStatsOnUi() {
         boolean statsChanged = statsDirty;
         if (statsChanged) statsDirty = false;
@@ -550,24 +429,21 @@ public class WinlatorHUD extends View {
 
     private void readStats() {
         int mask = showMask;
-        if ((mask & SHOW_GPU_USAGE) != 0) readGpu();
-        else KgslGpuLoad.stop();
+        int fields = 0;
+        if ((mask & SHOW_CPU_USAGE) != 0) fields |= NativeMetrics.CPU;
+        if ((mask & SHOW_CPU_TEMP) != 0) fields |= NativeMetrics.TEMPERATURE;
+        if ((mask & SHOW_RAM) != 0) fields |= NativeMetrics.MEMORY;
+        if ((mask & SHOW_GPU_USAGE) != 0) fields |= NativeMetrics.GPU;
+        if ((mask & SHOW_POWER) != 0) fields |= NativeMetrics.POWER;
+        if (fields != 0) NativeMetrics.read(fields, metrics);
+        if ((fields & NativeMetrics.GPU) != 0) readGpu();
         if ((mask & (SHOW_CPU_USAGE | SHOW_CPU_TEMP)) != 0) readCpu();
-        if ((mask & SHOW_RAM) != 0) readRam();
+        if ((fields & NativeMetrics.MEMORY) != 0) readRam();
         if ((mask & (SHOW_POWER | SHOW_BATTERY_TEMP | SHOW_CHARGE_STATE)) != 0) readBattery();
     }
 
     private void readGpu() {
-        int value = -1;
-        for (String path : gpuPaths) {
-            value = readGpuSample(path);
-            if (value >= 0) break;
-        }
-
-        // No sysfs node gave a value (none readable for an app, or the read fails): on Adreno the
-        // load is taken from the kgsl memstore instead. It is not sampled while sysfs works.
-        if (value >= 0) KgslGpuLoad.stop();
-        else value = KgslGpuLoad.busyPercent();
+        int value = (int) metrics[NativeMetrics.BUSY];
 
         if (value >= 0) {
             gpuConsecutiveFailures = 0;
@@ -587,125 +463,26 @@ public class WinlatorHUD extends View {
         }
     }
 
-    private int readGpuSample(String path) {
-        try {
-            if (path.endsWith("/gpubusy")) {
-                String line = readFirstLine(path);
-                if (line == null) return -1;
-                String[] parts = line.trim().split("\\s+");
-                if (parts.length < 2) return -1;
-                long busy = Long.parseLong(parts[0]);
-                long total = Long.parseLong(parts[1]);
-                // "0 0" = the GPU was idle / power-collapsed for the whole window: that's 0%,
-                // not a failed read (treating it as a failure is what froze the GPU value).
-                if (total <= 0L) return 0;
-                return clampPercent((int) ((busy * 100L) / total));
-            }
-
-            if (path.endsWith("/proc/mtk_mali/utilization")) {
-                try (BufferedReader reader = new BufferedReader(new FileReader(path))) {
-                    String line;
-                    while ((line = reader.readLine()) != null) {
-                        int idx = line.indexOf("ACTIVE=");
-                        if (idx < 0) continue;
-                        int start = idx + 7;
-                        int end = line.indexOf(' ', start);
-                        String token = end > start
-                                ? line.substring(start, end) : line.substring(start);
-                        token = token.replaceAll("[^0-9]", "");
-                        if (!token.isEmpty()) {
-                            return clampPercent(Integer.parseInt(token));
-                        }
-                    }
-                }
-                return -1;
-            }
-
-            return readPercent(path);
-        } catch (Exception ignored) {
-            return -1;
-        }
-    }
-
-    private int readPercent(String path) {
-        String line = readFirstLine(path);
-        if (line == null) return -1;
-        for (String token : line.trim().split("\\s+")) {
-            // devfreq "load" is "<busy%>@<freq>" (e.g. "45@585000000Hz"): only the part
-            // before '@' is the load. Gluing all digits together overflowed parseInt.
-            int at = token.indexOf('@');
-            if (at >= 0) token = token.substring(0, at);
-            String digits = token.replaceAll("[^0-9]", "");
-            if (!digits.isEmpty()) {
-                try {
-                    return clampPercent(Integer.parseInt(digits));
-                } catch (Exception ignored) {
-                    return -1;
-                }
-            }
-        }
-        return -1;
-    }
-
-    private String readFirstLine(String path) {
-        try (BufferedReader reader = new BufferedReader(new FileReader(path))) {
-            return reader.readLine();
-        } catch (Exception ignored) {
-            return null;
-        }
-    }
-
-    private int clampPercent(int value) {
-        return Math.max(0, Math.min(100, value));
-    }
-
     private void readCpu() {
-        int usage = CPUStatus.getCpuUsagePercent();
-        int temp = CPUStatus.getCpuTempC();
+        int usage = (int) metrics[NativeMetrics.USAGE];
+        int temp = (int) metrics[NativeMetrics.CELSIUS];
         if (usage == snapCpu && temp == snapCpuTemp) return;
 
         snapCpu = usage;
         snapCpuTemp = temp;
-        strCpuUsage = usage >= 0 ? usage + "%" : "N/A";
+        strCpuUsage = CPUStatus.label(usage);
         strCpuTemp = temp > 0 ? temp + "°C" : "N/A";
         statsDirty = true;
     }
 
     private void readRam() {
-        try (BufferedReader reader = new BufferedReader(new FileReader("/proc/meminfo"))) {
-            long total = -1;
-            long avail = -1;
-            String line;
-            while ((line = reader.readLine()) != null) {
-                if (line.startsWith("MemTotal:")) {
-                    total = parseMeminfoKb(line);
-                } else if (line.startsWith("MemAvailable:")) {
-                    avail = parseMeminfoKb(line);
-                    break;
-                }
-            }
-
-            int value = (total > 0 && avail >= 0)
-                    ? (int) (100L * (total - avail) / total) : -1;
-            if (value != snapRam) {
-                snapRam = value;
-                strRam = value >= 0 ? value + "%" : "N/A";
-                statsDirty = true;
-            }
-        } catch (Exception e) {
-            if (snapRam != -1) {
-                snapRam = -1;
-                strRam = "N/A";
-                statsDirty = true;
-            }
-        }
-    }
-
-    private long parseMeminfoKb(String line) {
-        try {
-            return Long.parseLong(line.trim().split("\\s+")[1]);
-        } catch (Exception e) {
-            return -1;
+        long total = metrics[NativeMetrics.TOTAL_KIB];
+        long avail = metrics[NativeMetrics.AVAILABLE_KIB];
+        int value = total > 0 && avail >= 0 ? (int) (100L * (total - avail) / total) : -1;
+        if (value != snapRam) {
+            snapRam = value;
+            strRam = value >= 0 ? value + "%" : "N/A";
+            statsDirty = true;
         }
     }
 
@@ -735,9 +512,13 @@ public class WinlatorHUD extends View {
                     || status == BatteryManager.BATTERY_STATUS_CHARGING
                     || status == BatteryManager.BATTERY_STATUS_FULL;
 
+            if ((showMask & SHOW_POWER) == 0) {
+                snapCharging = charging;
+                return;
+            }
             int voltageMv = batt.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0);
             if (voltageMv <= 0) {
-                long voltageUv = readFirstSysFsLong(VOLTAGE_CHANNELS);
+                long voltageUv = metrics[NativeMetrics.VOLTAGE];
                 if (voltageUv != 0L) {
                     voltageMv = (int) (Math.abs(voltageUv) / 1000L);
                 }
@@ -769,7 +550,7 @@ public class WinlatorHUD extends View {
             // Only when the current is unavailable. A real 0 A net current on external power
             // (bypass / charge limit) is a valid reading and must stay 0.0W.
             if (Float.isNaN(watts)) {
-                long powerUw = readFirstSysFsLong(POWER_CHANNELS);
+                long powerUw = metrics[NativeMetrics.WATTS];
                 if (powerUw != 0L) watts = Math.abs(powerUw) / 1_000_000f;
             }
 
@@ -887,7 +668,7 @@ public class WinlatorHUD extends View {
             raw = batteryManager.getLongProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW);
         }
         if (raw == Long.MIN_VALUE || (raw == 0L && !onExternalPower)) {
-            long sysfs = readFirstSysFsLong(CURRENT_CHANNELS);
+            long sysfs = metrics[NativeMetrics.CURRENT];
             if (sysfs != 0L) {
                 raw = sysfs;
                 unitKey = KEY_UNIT_SYSFS;
@@ -898,23 +679,6 @@ public class WinlatorHUD extends View {
 
         return currentMagnitudeToAmps(Math.abs(raw), unitKey, onExternalPower,
                 confirmedDischarging, statusCharging);
-    }
-
-    private long readFirstSysFsLong(String[] paths) {
-        for (String path : paths) {
-            long value = readSysFsLong(path);
-            if (value != 0L && value != Long.MIN_VALUE) return value;
-        }
-        return 0L;
-    }
-
-    private long readSysFsLong(String path) {
-        try (BufferedReader reader = new BufferedReader(new FileReader(path))) {
-            String line = reader.readLine();
-            return line != null ? Long.parseLong(line.trim()) : 0L;
-        } catch (Exception e) {
-            return 0L;
-        }
     }
 
     private void snapshot() {
@@ -1569,27 +1333,25 @@ public class WinlatorHUD extends View {
     }
 
     private void startStatsThread() {
-        if (statsThread == null) {
-            statsThread = new HandlerThread("WinlatorHUD-stats", Process.THREAD_PRIORITY_BACKGROUND);
-            statsThread.start();
-            statsHandler = new Handler(statsThread.getLooper());
-        }
-        statsHandler.removeCallbacks(statsRunnable);
-        statsHandler.post(statsRunnable);
+        if (statsJob != null || !userEnabled || !isAttachedToWindow() || getWindowVisibility() != VISIBLE) return;
+        int sensors = SHOW_GPU_USAGE | SHOW_CPU_USAGE | SHOW_CPU_TEMP | SHOW_RAM
+                | SHOW_POWER | SHOW_BATTERY_TEMP | SHOW_CHARGE_STATE;
+        if ((showMask & sensors) == 0) return;
+        int generation = ++statsGeneration;
+        statsJob = NativeMetrics.every(STATS_INTERVAL_MS, () -> {
+            if (generation != statsGeneration) return;
+            readStats();
+            if (generation == statsGeneration) uiHandler.post(applyStatsRunnable);
+        });
     }
 
     private void stopStatsThread() {
-        if (statsHandler != null) {
-            statsHandler.removeCallbacks(statsRunnable);
-            // On the stats thread itself, after its last reading: stopping here could be followed by
-            // one more reading that opens the memstore sampler again.
-            statsHandler.post(KgslGpuLoad::stop);
-        }
-        if (statsThread != null) {
-            statsThread.quitSafely();
-            statsThread = null;
-            statsHandler = null;
-        }
+        if (statsJob == null) return;
+        ++statsGeneration;
+        statsJob.cancel(false);
+        uiHandler.removeCallbacks(applyStatsRunnable);
+        statsJob = null;
+        NativeMetrics.afterSamples(NativeMetrics::stopGpu);
     }
 
     private void ensureVisible() {
@@ -1897,6 +1659,8 @@ public class WinlatorHUD extends View {
         resetSavedMetrics(getContext());
         uiHandler.post(() -> {
             showMask = SHOW_DEFAULT;
+            stopStatsThread();
+            startStatsThread();
             alignRight = false;
             setX(DEFAULT_POS);
             setY(DEFAULT_POS);

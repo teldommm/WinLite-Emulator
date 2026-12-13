@@ -4,7 +4,7 @@
 #pragma once
 
 #include <cstdint>
-#include <map>
+#include "lsfg_dll.h"
 #include <string>
 #include "../vk_dispatch.h"
 
@@ -31,7 +31,7 @@ private:
     void Release();
 
     VkDevice device{VK_NULL_HANDLE};
-    std::map<uint32_t, VkShaderModule> modules;
+    std::array<VkShaderModule, LSFG_SHADER_COUNT> modules{};
     bool valid{};
 };
 

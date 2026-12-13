@@ -1,8 +1,9 @@
 package com.winlator.cmod.inputcontrols;
 
+import com.winlator.cmod.math.NativeInput;
+
 import android.content.Context;
 import android.content.SharedPreferences;
-import android.util.Log;
 import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
@@ -10,7 +11,6 @@ import android.view.MotionEvent;
 import androidx.annotation.Nullable;
 import androidx.preference.PreferenceManager;
 
-import com.winlator.cmod.XServerDisplayActivity;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -75,9 +75,6 @@ public class ExternalController {
     private boolean hasAnalogTriggers = false;
     private float triggerLAxis = 0f, triggerRAxis = 0f;
     private boolean triggerLKey = false, triggerRKey = false;
-    private XServerDisplayActivity activity;
-
-
 
     public String getName() {
         return name;
@@ -95,32 +92,11 @@ public class ExternalController {
         this.id = id;
     }
 
-
-
-
-
-
-
-
     // Remove static keyword
     public static final HashMap<Byte, Byte> buttonMappings = new HashMap<>();
 
-
     private boolean triggerLPressedViaButton = false;
     private boolean triggerRPressedViaButton = false;
-
-
-//    public ExternalController() {
-//
-//
-//        // Initialize trigger mappings to themselves
-//        buttonMappings.put(IDX_BUTTON_L2, IDX_BUTTON_L2);
-//        buttonMappings.put(IDX_BUTTON_R2, IDX_BUTTON_R2);
-//
-//        // Ensure triggerType is set to TRIGGER_IS_AXIS
-//        triggerType = TRIGGER_IS_AXIS;
-//    }
-
 
     public int getDeviceId() {
         if (this.deviceId == -1) {
@@ -242,13 +218,10 @@ public class ExternalController {
         controllerBindings.remove(controllerBinding);
     }
 
-
     public byte getMappedButton(byte originalButton) {
         byte mappedButton = buttonMappings.getOrDefault(originalButton, originalButton);
-//        Log.d("ExternalController", "getMappedButton: Original button = " + originalButton + ", Mapped button = " + mappedButton);
         return mappedButton;
     }
-
 
     public int getControllerBindingCount() {
         return controllerBindings.size();
@@ -277,48 +250,47 @@ public class ExternalController {
         return obj instanceof ExternalController ? ((ExternalController)obj).id.equals(this.id) : super.equals(obj);
     }
 
+    private static final int[] STICK_AXES = {
+            MotionEvent.AXIS_X, MotionEvent.AXIS_Y, MotionEvent.AXIS_Z, MotionEvent.AXIS_RZ
+    };
+    private final float[] stickSample = new float[10];
+
     private void processJoystickInput(MotionEvent event) {
-        // Radial dead zone per stick, values passed on unscaled (the game applies its own dead zone
-        // on top). A per-axis cut snapped small off-axis movement to 0, so the stick "stuck" to
-        // the horizontal / vertical near the axes.
-        float lx = getRawAxis(event, MotionEvent.AXIS_X), ly = getRawAxis(event, MotionEvent.AXIS_Y);
-        float rx = getRawAxis(event, MotionEvent.AXIS_Z), ry = getRawAxis(event, MotionEvent.AXIS_RZ);
-        boolean leftOut = lx * lx + ly * ly >= ControlElement.STICK_DEAD_ZONE * ControlElement.STICK_DEAD_ZONE;
-        boolean rightOut = rx * rx + ry * ry >= ControlElement.STICK_DEAD_ZONE * ControlElement.STICK_DEAD_ZONE;
-        state.thumbLX = leftOut ? lx : 0f;
-        state.thumbLY = leftOut ? ly : 0f;
-        state.thumbRX = rightOut ? rx : 0f;
-        state.thumbRY = rightOut ? ry : 0f;
+        InputDevice device = event.getDevice();
+        for (int i = 0; i < STICK_AXES.length; ++i) {
+            int axis = STICK_AXES[i];
+            InputDevice.MotionRange range = device == null ? null : device.getMotionRange(axis, event.getSource());
+            stickSample[i] = range == null ? 0f : event.getAxisValue(axis);
+            stickSample[i + 4] = range == null ? 0f : range.getFlat();
+        }
+        if (hasAnalogTriggers) {
+            float left = event.getAxisValue(MotionEvent.AXIS_LTRIGGER);
+            float right = event.getAxisValue(MotionEvent.AXIS_RTRIGGER);
+            stickSample[8] = left == 0 ? event.getAxisValue(MotionEvent.AXIS_BRAKE) : left;
+            stickSample[9] = right == 0 ? event.getAxisValue(MotionEvent.AXIS_GAS) : right;
+        }
+        NativeInput.physical(stickSample, ControlElement.STICK_DEAD_ZONE);
+        if (hasAnalogTriggers) {
+            triggerLAxis = stickSample[8];
+            triggerRAxis = stickSample[9];
+            updateTriggers();
+        }
+        state.thumbLX = stickSample[0];
+        state.thumbLY = stickSample[1];
+        state.thumbRX = stickSample[2];
+        state.thumbRY = stickSample[3];
 
         // Only a device with a HAT axis reports its D-pad here. Others send KEYCODE_DPAD_* keys,
         // and reading the absent axis as 0 released a held D-pad on every stick movement. The D-pad
         // is also no longer dropped while the left stick is tilted: holding both is legitimate.
         if (hasHat) {
-            float axisX = getCenteredAxis(event, MotionEvent.AXIS_HAT_X, -1);
-            float axisY = getCenteredAxis(event, MotionEvent.AXIS_HAT_Y, -1);
+            float axisX = event.getAxisValue(MotionEvent.AXIS_HAT_X);
+            float axisY = event.getAxisValue(MotionEvent.AXIS_HAT_Y);
             state.dpad[0] = axisY == -1.0f;
             state.dpad[1] = axisX == 1.0f;
             state.dpad[2] = axisY == 1.0f;
             state.dpad[3] = axisX == -1.0f;
         }
-    }
-
-    private static float getRawAxis(MotionEvent event, int axis) {
-        InputDevice device = event.getDevice();
-        if (device == null) return 0f;
-        InputDevice.MotionRange range = device.getMotionRange(axis, event.getSource());
-        if (range == null) return 0f;
-        float value = event.getAxisValue(axis);
-        return Math.abs(value) <= range.getFlat() ? 0f : value;
-    }
-
-
-
-    private void processTriggerButton(MotionEvent event) {
-        if (!hasAnalogTriggers) return; // digital triggers: driven by BUTTON_L2/R2 keys only
-        triggerLAxis = event.getAxisValue(MotionEvent.AXIS_LTRIGGER) == 0f ? event.getAxisValue(MotionEvent.AXIS_BRAKE) : event.getAxisValue(MotionEvent.AXIS_LTRIGGER);
-        triggerRAxis = event.getAxisValue(MotionEvent.AXIS_RTRIGGER) == 0f ? event.getAxisValue(MotionEvent.AXIS_GAS) : event.getAxisValue(MotionEvent.AXIS_RTRIGGER);
-        updateTriggers();
     }
 
     /**
@@ -327,142 +299,21 @@ public class ExternalController {
      * threshold (it used to need exactly 1.0, which some triggers never reach).
      */
     private void updateTriggers() {
-        state.triggerL = hasAnalogTriggers ? Math.max(0f, Math.min(1f, triggerLAxis)) : (triggerLKey ? 1f : 0f);
-        state.triggerR = hasAnalogTriggers ? Math.max(0f, Math.min(1f, triggerRAxis)) : (triggerRKey ? 1f : 0f);
+        state.triggerL = hasAnalogTriggers ? triggerLAxis : (triggerLKey ? 1f : 0f);
+        state.triggerR = hasAnalogTriggers ? triggerRAxis : (triggerRKey ? 1f : 0f);
         state.setPressed(IDX_BUTTON_L2, state.triggerL >= 0.5f);
         state.setPressed(IDX_BUTTON_R2, state.triggerR >= 0.5f);
     }
 
-
-
-//    private void processTriggerButton(MotionEvent event) {
-//        // Get the raw analog values of L2 and R2 triggers
-//        float l = event.getAxisValue(MotionEvent.AXIS_LTRIGGER) == 0f ? event.getAxisValue(MotionEvent.AXIS_BRAKE) : event.getAxisValue(MotionEvent.AXIS_LTRIGGER);
-//        float r = event.getAxisValue(MotionEvent.AXIS_RTRIGGER) == 0f ? event.getAxisValue(MotionEvent.AXIS_GAS) : event.getAxisValue(MotionEvent.AXIS_RTRIGGER);
-//
-//        // Get the mapped buttons for L2 and R2
-//        byte leftTriggerMapped = getMappedButton(IDX_BUTTON_L2);
-//        byte rightTriggerMapped = getMappedButton(IDX_BUTTON_R2);
-//
-//
-//
-//        // --- Handle button remapping ONLY ---
-//        // (Do NOT store original trigger values yet)
-//
-//        if (leftTriggerMapped == IDX_BUTTON_R2 && rightTriggerMapped == IDX_BUTTON_L2) {
-//            // L2 and R2 are swapped
-//            state.triggerL = r;
-//            state.triggerR = l;
-//            state.setPressed(IDX_BUTTON_L2, r == 1.0f);
-//            state.setPressed(IDX_BUTTON_R2, l == 1.0f);
-////            Log.d("ExternalController", "trigger was swapped");
-//        } else {
-//        if (leftTriggerMapped != IDX_BUTTON_L2 && leftTriggerMapped != IDX_BUTTON_R2) {
-//            // L2 is remapped to a button OTHER than R2
-//            state.setPressed(leftTriggerMapped, l > 0.5f);
-//            state.triggerL = 0; // Ensure analog value is reset
-////            Log.d("ExternalController", "trigger was reset");
-//        }
-//        if (rightTriggerMapped != IDX_BUTTON_R2 && rightTriggerMapped != IDX_BUTTON_L2) {
-//            // R2 is remapped to a button OTHER than L2
-//            state.setPressed(rightTriggerMapped, r > 0.5f);
-//            state.triggerR = 0; // Ensure analog value is reset
-//        }
-//
-//        // --- Handle trigger cross-mapping ---
-//
-//        // Reset trigger values to 0 before cross-mapping < Maybe remove this
-////        state.triggerL = 0;
-////        state.triggerR = 0;
-//
-//        if (leftTriggerMapped == IDX_BUTTON_R2 && rightTriggerMapped == IDX_BUTTON_L2) {
-//            // L2 and R2 are swapped
-//            state.triggerL = r;
-//            state.triggerR = l;
-//        } else if (leftTriggerMapped == IDX_BUTTON_R2 && rightTriggerMapped == IDX_BUTTON_R2) {
-//            // BOTH L2 and R2 are mapped to R2
-//            state.triggerR = Math.max(l, r);
-//        } else if (leftTriggerMapped == IDX_BUTTON_L2 && rightTriggerMapped == IDX_BUTTON_L2) {
-//            // BOTH L2 and R2 are mapped to L2
-//            state.triggerL = Math.max(l, r);
-//        } else {
-//            // Not mapping to the same trigger, handle individually
-//            if (rightTriggerMapped == IDX_BUTTON_L2) {
-//                // R2 is mapped to L2
-//                state.triggerL = r;
-//            } else if (leftTriggerMapped == IDX_BUTTON_R2) {
-//                // L2 is mapped to R2
-//                state.triggerR = l;
-//            }
-//
-//            // Set original values if not cross-mapped
-//            if (leftTriggerMapped != IDX_BUTTON_R2) {
-//                state.triggerL = l;
-//            }
-//            if (rightTriggerMapped != IDX_BUTTON_L2) {
-//                state.triggerR = r;
-//            }
-//        }
-//
-//        if (leftTriggerMapped != IDX_BUTTON_L2 && leftTriggerMapped != IDX_BUTTON_R2) {
-//            state.triggerL = 0; // Reset L2 analog value if it's mapped to anything else
-////            Log.d("ExternalController", "trigger was reset");
-//        }
-//        if (rightTriggerMapped != IDX_BUTTON_R2 && rightTriggerMapped != IDX_BUTTON_L2) {
-//            state.triggerR = 0; // Reset R2 analog value if it's mapped to anything else
-//        }
-//
-//        }
-//        // Log for debugging
-////        Log.d("ExternalController", "processTriggerButton: L trigger = " + state.triggerL + ", R trigger = " + state.triggerR +
-////                ", Mapped L trigger = " + leftTriggerMapped + ", Mapped R trigger = " + rightTriggerMapped);
-//    }
-
-
-
-
-
-
-
-//    public boolean updateStateFromMotionEvent(MotionEvent event) {
-//        if (isJoystickDevice(event)) {
-//            // Check if the event contains trigger axis data
-//            boolean hasTriggerData = event.getAxisValue(MotionEvent.AXIS_LTRIGGER) != 0f ||
-//                    event.getAxisValue(MotionEvent.AXIS_RTRIGGER) != 0f ||
-//                    event.getAxisValue(MotionEvent.AXIS_BRAKE) != 0f ||
-//                    event.getAxisValue(MotionEvent.AXIS_GAS) != 0f;
-//
-//            if (hasTriggerData) {
-////                SharedPreferences preferences = PreferenceManager.getDefaultSharedPreferences(context);
-////                triggerType = (byte) preferences.getInt("trigger_type", TRIGGER_IS_BUTTON);
-//
-//                if (triggerType == TRIGGER_IS_AXIS) {
-////                    Log.d("ExternalController", "triggerType is " + triggerType);
-//                    processTriggerButton(event);
-//                }
-//            }
-//
-//            int historySize = event.getHistorySize();
-//            for (int i = 0; i < historySize; i++) {
-//                processJoystickInput(event, i);
-//            }
-//            processJoystickInput(event, -1);
-//            return true;
-//        }
-//        return false;
-//    }
-
     public boolean updateStateFromMotionEvent(MotionEvent event) {
         if (isJoystickDevice(event)) {
             probeCaps(event.getDevice());
-            processTriggerButton(event);
             // The state is absolute, so only the latest sample of a batched event matters.
             processJoystickInput(event);
             return true;
         }
         return false;
     }
-
 
     public boolean updateStateFromKeyEvent(KeyEvent event) {
         boolean pressed = event.getAction() == KeyEvent.ACTION_DOWN;
@@ -500,49 +351,6 @@ public class ExternalController {
         }
         return false;
     }
-
-//    public boolean updateStateFromKeyEvent(KeyEvent event) {
-//        boolean pressed = event.getAction() == KeyEvent.ACTION_DOWN;
-//        int keyCode = event.getKeyCode();
-//        int buttonIdx = getButtonIdxByKeyCode(keyCode);
-//
-//        if (buttonIdx != -1) {
-//            byte mappedButtonIdx = getMappedButton((byte) buttonIdx);
-//
-//            if (mappedButtonIdx == IDX_BUTTON_L2) {
-//                state.triggerL = pressed ? 1.0f : 0f;
-//                state.setPressed(mappedButtonIdx, pressed);
-//                triggerLPressedViaButton = pressed;
-//            } else if (mappedButtonIdx == IDX_BUTTON_R2) {
-//                state.triggerR = pressed ? 1.0f : 0f;
-//                state.setPressed(mappedButtonIdx, pressed);
-//                triggerRPressedViaButton = pressed;
-//            } else {
-//                state.setPressed(mappedButtonIdx, pressed);
-//            }
-//            return true;
-//        }
-//
-//        // Handle D-pad directions with mappings
-//        switch (keyCode) {
-//            case KeyEvent.KEYCODE_DPAD_UP:
-//                state.dpad[0] = pressed && Math.abs(state.thumbLY) < ControlElement.STICK_DEAD_ZONE;
-//                return true;
-//            case KeyEvent.KEYCODE_DPAD_RIGHT:
-//                state.dpad[1] = pressed && Math.abs(state.thumbLX) < ControlElement.STICK_DEAD_ZONE;
-//                return true;
-//            case KeyEvent.KEYCODE_DPAD_DOWN:
-//                state.dpad[2] = pressed && Math.abs(state.thumbLY) < ControlElement.STICK_DEAD_ZONE;
-//                return true;
-//            case KeyEvent.KEYCODE_DPAD_LEFT:
-//                state.dpad[3] = pressed && Math.abs(state.thumbLX) < ControlElement.STICK_DEAD_ZONE;
-//                return true;
-//        }
-//        return false;
-//    }
-
-
-
 
     public static ArrayList<ExternalController> getControllers() {
         return getControllers(false);
@@ -646,32 +454,6 @@ public class ExternalController {
                 && (device.getKeyboardType() != InputDevice.KEYBOARD_TYPE_ALPHABETIC
                         || (!keyboard && event.isFromSource(InputDevice.SOURCE_DPAD)));
     }
-
-    public float getCenteredAxis(MotionEvent event, int axis, int historyPos) {
-        if (axis == MotionEvent.AXIS_HAT_X || axis == MotionEvent.AXIS_HAT_Y) {
-            float value = event.getAxisValue(axis);
-            return Math.abs(value) == 1.0f ? value : 0.0f;
-        }
-
-        InputDevice device = event.getDevice();
-        if (device == null) return 0.0f;
-        InputDevice.MotionRange range = device.getMotionRange(axis, event.getSource());
-        if (range == null) return 0.0f;
-
-        float flat = range.getFlat();
-        float value = historyPos < 0 ? event.getAxisValue(axis) : event.getHistoricalAxisValue(axis, historyPos);
-
-        if (Math.abs(value) <= flat) return 0.0f;
-
-        if (axis == MotionEvent.AXIS_X || axis == MotionEvent.AXIS_Y || axis == MotionEvent.AXIS_Z || axis == MotionEvent.AXIS_RZ) {
-             return Math.abs(value) >= ControlElement.STICK_DEAD_ZONE ? value : 0.0f;
-        }
-
-        return 0.0f;
-    }
-
-
-
 
     public static boolean isJoystickDevice(MotionEvent event) {
         return event.isFromSource(InputDevice.SOURCE_JOYSTICK)

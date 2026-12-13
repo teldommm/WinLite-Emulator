@@ -70,21 +70,28 @@ public final class NativeX11View extends XServerRendererView implements SurfaceH
     private long hudWindow, hudSourceFrames, hudGeneratedFrames, hudTime;
     private boolean hudLsfg;
     private boolean threadHintsFrameMeter;
-    private long threadHintsWindow, threadHintsFrames, threadHintsTime;
     private String hudRenderer = "", hudGpu = "";
+    private final long[] hudSample = new long[4];
+    private final byte[] hudNames = new byte[514];
+
+    private String hudLabel(int offset) {
+        int n = 0;
+        while (n < 256 && hudNames[offset+n] != 0) n++;
+        return new String(hudNames, offset, n, java.nio.charset.StandardCharsets.US_ASCII);
+    }
+
     private final Runnable hudCheck = new Runnable() {
         @Override public void run() {
             synchronized (NativeX11View.this) {
                 if (destroyed || paused || handle == 0 || hudMode == 0) return;
                 postDelayed(this, 100L);
-                String[] sample = nativeHudSnapshot(handle);
-                if (sample != null && sample.length == 6) {
-                    long window = Long.parseLong(sample[0]);
-                    // The native meter has to rediscover its window after being re-enabled.
+                int labels = nativeHudSnapshot(handle, hudSample, hudNames);
+                if (labels >= 0) {
+                    long window = hudSample[0];
                     if (window == 0 && hudTime == 0 && hudWindow != 0) return;
-                    long sourceFrames = Long.parseLong(sample[1]);
-                    long generatedFrames = Long.parseLong(sample[5]);
-                    boolean lsfg = "1".equals(sample[4]);
+                    long sourceFrames = hudSample[1];
+                    long generatedFrames = hudSample[3];
+                    boolean lsfg = hudSample[2] != 0;
                     long now = android.os.SystemClock.elapsedRealtime();
                     boolean windowChanged = window != hudWindow;
                     boolean newSourceBaseline = windowChanged || hudTime == 0 || sourceFrames < hudSourceFrames;
@@ -97,18 +104,20 @@ public final class NativeX11View extends XServerRendererView implements SurfaceH
                                 classicHud.resetNativeFrameCounter();
                         }
                         if (newSourceBaseline && modernHud != null) modernHud.startNativeFrameSample();
-                        if (windowChanged || !hudRenderer.equals(sample[2]) || !hudGpu.equals(sample[3])) {
-                            String rendererName = sample[2];
+                        if (windowChanged || labels != 0) {
+                            hudRenderer = hudLabel(0);
+                            hudGpu = hudLabel(257);
+                            String rendererName = hudRenderer;
                             if (rendererName.isEmpty() && getContext() instanceof com.winlator.cmod.XServerDisplayActivity)
                                 rendererName = ((com.winlator.cmod.XServerDisplayActivity) getContext()).getHudGraphicsFallback();
                             if (modernHud != null) {
                                 modernHud.onRendererDetected(rendererName);
-                                modernHud.setNativeGpuName(sample[3]);
+                                modernHud.setNativeGpuName(hudGpu);
                             }
                             if (classicHud != null) {
                                 classicHud.setVisibility(VISIBLE);
                                 classicHud.setRenderer(rendererName);
-                                classicHud.setNativeGpuName(sample[3]);
+                                classicHud.setNativeGpuName(hudGpu);
                             }
                         }
                         if (!newSourceBaseline && now > hudTime) {
@@ -136,8 +145,6 @@ public final class NativeX11View extends XServerRendererView implements SurfaceH
                     hudSourceFrames = sourceFrames;
                     hudGeneratedFrames = generatedFrames;
                     hudTime = now;
-                    hudRenderer = sample[2];
-                    hudGpu = sample[3];
                 }
             }
         }
@@ -173,12 +180,18 @@ public final class NativeX11View extends XServerRendererView implements SurfaceH
         displayManager = (DisplayManager) context.getSystemService(Context.DISPLAY_SERVICE);
         handle = nativeCreate(inputProxy.screenInfo.width, inputProxy.screenInfo.height, validationEnabled,
                 driverPath, libraryName, nativeLibDir, presentMode, swapRB);
-        setRawInputEnabled(!inputProxy.isRelativeMouseMovement());
-        nativeWindowListener(handle, this);
-        inputProxy.setXServerView(this);
-        setLayoutParams(new FrameLayout.LayoutParams(-1, -1));
-        getHolder().addCallback(this);
-        updateOptions();
+        if (handle == 0) throw new IllegalStateException("Cannot create native X11 session");
+        try {
+            setRawInputEnabled(!inputProxy.isRelativeMouseMovement());
+            nativeWindowListener(handle, this);
+            setLayoutParams(new FrameLayout.LayoutParams(-1, -1));
+            getHolder().addCallback(this);
+            updateOptions();
+            inputProxy.setXServerView(this);
+        } catch (RuntimeException | Error failure) {
+            close();
+            throw failure;
+        }
     }
     @androidx.annotation.Keep
     private void onNativeWindowMapped(int pid, String className, boolean wow64) {
@@ -301,12 +314,17 @@ public final class NativeX11View extends XServerRendererView implements SurfaceH
     public synchronized void close() {
         if (destroyed) return;
         destroyed = true;
-        stopDisplayListener();
-        removeCallbacks(startupCheck);
-        removeCallbacks(hudCheck);
-        removeCallbacks(lsfgCheck);
-        long old = handle; handle = 0;
-        if (old != 0) nativeDestroy(old);
+        long old = handle;
+        handle = 0;
+        try {
+            getHolder().removeCallback(this);
+            stopDisplayListener();
+            removeCallbacks(startupCheck);
+            removeCallbacks(hudCheck);
+            removeCallbacks(lsfgCheck);
+        } finally {
+            if (old != 0) nativeDestroy(old);
+        }
     }
     @Override public void forceCleanup() { close(); }
     @Override public synchronized void onPointerMove(short x, short y) {
@@ -335,12 +353,6 @@ public final class NativeX11View extends XServerRendererView implements SurfaceH
     }
     public synchronized void key(int code, int keysym, boolean down) {
         if (handle != 0) nativeKey(handle, code, keysym, down);
-    }
-    public synchronized int findWindowByProcessName(String process) {
-        return handle != 0 && process != null ? nativeFindWindow(handle, process) : 0;
-    }
-    public synchronized byte[] windowIcon(int id) {
-        return handle != 0 ? nativeWindowIcon(handle, id) : null;
     }
     @Override public void toggleFullscreen() { fullscreen = !fullscreen; updateOptions(); }
     @Override public boolean isFullscreen() { return fullscreen; }
@@ -394,7 +406,6 @@ public final class NativeX11View extends XServerRendererView implements SurfaceH
         hudWindow = 0;
         hudSourceFrames = hudGeneratedFrames = 0;
         hudTime = 0;
-        threadHintsTime = 0;
         hudRenderer = "";
         hudGpu = "";
         hudLsfg = false;
@@ -411,28 +422,12 @@ public final class NativeX11View extends XServerRendererView implements SurfaceH
     public synchronized void setThreadHintsFrameMeterEnabled(boolean enabled) {
         if (threadHintsFrameMeter == enabled) return;
         threadHintsFrameMeter = enabled;
-        threadHintsWindow = threadHintsFrames = threadHintsTime = 0;
         if (handle != 0 && !paused && hudMode == 0) nativeHudEnabled(handle, enabled);
     }
 
-    public synchronized double sampleThreadHintsFps() {
-        if (handle == 0 || paused || !threadHintsFrameMeter) return 0;
-        String[] sample = nativeHudSnapshot(handle);
-        if (sample == null || sample.length < 2) return 0;
-        long window = Long.parseLong(sample[0]);
-        long frames = Long.parseLong(sample[1]);
-        long now = System.nanoTime();
-        double fps = window != 0 && window == threadHintsWindow && frames >= threadHintsFrames
-                && threadHintsTime != 0 && now > threadHintsTime
-                ? (frames - threadHintsFrames) * 1e9 / (now - threadHintsTime) : 0;
-        threadHintsWindow = window;
-        threadHintsFrames = frames;
-        threadHintsTime = now;
-        return fps;
-    }
-
-    public synchronized double getThreadHintsRefreshRate() {
-        return lsfgRefresh;
+    /** Registry ID only. The worker resolves a fresh shared reference for each sample. */
+    public synchronized long nativeDisplayHandle() {
+        return destroyed ? 0 : handle;
     }
 
     private void resetHudFrameCounters() {
@@ -484,13 +479,11 @@ public final class NativeX11View extends XServerRendererView implements SurfaceH
             float sharpness, float effectStrength, boolean perfHint, boolean lsfg, String cachePath,
             int multiplier, int targetRate, int flowScale, float refreshRate);
     private static native long[] nativeVisualState(long handle);
-    private static native int nativeFindWindow(long handle, String process);
-    private static native byte[] nativeWindowIcon(long handle, int id);
     private static native int nativePointerState(long handle, int field);
     private static native void nativeKey(long handle, int code, int keysym, boolean down);
     private static native boolean nativeStartupContent(long handle);
     private static native void nativeHudEnabled(long handle, boolean enabled);
-    private static native String[] nativeHudSnapshot(long handle);
+    private static native int nativeHudSnapshot(long handle, long[] frames, byte[] labels);
     private static native long nativeCreate(int width, int height, boolean validationEnabled,
             String driverPath, String libraryName, String nativeLibDir, int presentMode, boolean swapRB);
     private static native void nativeStart(long handle, String socket, String shm);

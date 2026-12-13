@@ -3,135 +3,93 @@ package com.winlator.cmod.components.offline;
 import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.StandardCopyOption;
+import java.io.Closeable;
 import java.util.ArrayList;
-import java.util.HashMap;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-/**
- * A Wine registry file (system.reg / user.reg) read as text: sections by key, values as the raw
- * lines Wine wrote. Understands #link symbolic-link keys enough to place a value where Wine will
- * actually look for it. Values are replaced line-for-line so anything this code never touched is
- * kept byte-identical.
- */
-public final class WineRegistryFile {
-    private static final class Section {
-        String header;
-        final List<String> body = new ArrayList<>();
-    }
-
-    private final File path;
-    private final List<String> preamble = new ArrayList<>();
-    private final List<Section> sections = new ArrayList<>();
-    private final Map<String, Section> index = new HashMap<>();
-    private final Map<String, String> links = new HashMap<>();
-    private boolean changed;
+/** Ordered Wine registry snapshot. Explicit save lets failed component installs discard edits. */
+public final class WineRegistryFile implements Closeable {
+    static { System.loadLibrary("winlite_files"); }
+    private long handle;
     public int written;
 
-    public WineRegistryFile(File path) throws IOException {
-        this.path = path;
-        String text = new String(Files.readAllBytes(path.toPath()), StandardCharsets.ISO_8859_1);
-        String root = "";
-        String[] lines = text.split("\n", -1);
-        for (int i = 0; i < Math.min(4, lines.length); i++) {
-            Matcher m = Pattern.compile("^;; All keys relative to (.*)$").matcher(lines[i]);
-            if (m.matches()) root = strip(unescape(m.group(1))).toLowerCase(Locale.ROOT);
-        }
-        Section current = null;
-        for (String line : lines) {
-            if (line.startsWith("[")) {
-                current = new Section();
-                current.header = line;
-                sections.add(current);
-                String key = parseKey(line);
-                if (key != null) index.putIfAbsent(key.toLowerCase(Locale.ROOT), current);
-            } else if (current == null) {
-                preamble.add(line);
-            } else {
-                current.body.add(line);
+    public WineRegistryFile(File path) throws IOException { this(path, false); }
+
+    public WineRegistryFile(File path, boolean allowMissing) throws IOException {
+        handle = nativeOpen(path.getAbsolutePath().getBytes(StandardCharsets.UTF_8), allowMissing);
+    }
+
+    private long openHandle() {
+        if (handle == 0) throw new IllegalStateException("Registry is closed");
+        return handle;
+    }
+
+    @Override public synchronized void close() {
+        if (handle != 0) nativeClose(handle);
+        handle = 0;
+    }
+
+    public synchronized void save() throws IOException { nativeSave(openHandle(), false); }
+    public synchronized String get(String key, String name) { return nativeGet(openHandle(), key, name); }
+    public synchronized boolean put(String key, String name, String raw) {
+        return nativePut(openHandle(), key, name, raw, true);
+    }
+    public synchronized boolean set(String key, String name, String kind, Object data, boolean create) {
+        String line = valueLine(name == null ? "" : name, kind, data);
+        if (line == null) throw new IllegalArgumentException("Invalid registry type");
+        return nativePut(openHandle(), key, name, line, create);
+    }
+    public synchronized void ensureKey(String key) { nativeKey(openHandle(), key, 0); }
+    public synchronized boolean removeKeyIfEmpty(String key) { return nativeKey(openHandle(), key, 1); }
+    public synchronized boolean removeKey(String key, boolean tree) {
+        return nativeKey(openHandle(), key, tree ? 3 : 2);
+    }
+    public synchronized List<String> keys() { return Arrays.asList(nativeRows(openHandle(), false)); }
+    public synchronized List<String[]> values() {
+        String[] flat = nativeRows(openHandle(), true);
+        List<String[]> rows = new ArrayList<>(flat.length / 3);
+        for (int i=0; i<flat.length; i+=3) rows.add(new String[]{flat[i], flat[i+1], flat[i+2]});
+        return rows;
+    }
+    public interface Journal {
+        void prepare(String[] changes) throws IOException;
+    }
+
+    /** Persist the undo data before publishing a single hive. Any failure discards staged edits. */
+    public static void transact(File file, List<RegValue> edits, Journal journal) throws IOException {
+        if (edits.isEmpty()) return;
+        String[] batch = new String[Math.multiplyExact(edits.size(), 3)];
+        int i = 0;
+        for (RegValue edit : edits) {
+            if (!edits.get(0).hive.equals(edit.hive)) throw new IllegalArgumentException("Mixed hives");
+            batch[i++] = edit.key;
+            batch[i++] = edit.type.equals("key") ? null : edit.name;
+            String line = null;
+            if (!edit.type.equals("key") && !edit.type.equals("delete")) {
+                line = valueLine(edit.name, edit.type, edit.data);
+                if (line == null) throw new IllegalArgumentException("Invalid transaction value type");
             }
+            batch[i++] = line;
         }
-        for (Section s : sections) {
-            if (!s.body.contains("#link")) continue;
-            String key = parseKey(s.header);
-            String target = linkTarget(s, root);
-            if (key != null && target != null) links.put(key.toLowerCase(Locale.ROOT), target);
+        try (WineRegistryFile hive = new WineRegistryFile(file)) {
+            String[] changes = nativeStage(hive.openHandle(), batch);
+            journal.prepare(changes);
+            nativeSave(hive.openHandle(), true);
         }
     }
 
-    private static String strip(String s) {
-        int a = 0, b = s.length();
-        while (a < b && s.charAt(a) == '\\') a++;
-        while (b > a && s.charAt(b - 1) == '\\') b--;
-        return s.substring(a, b);
-    }
-
-    /** Where a link key leads, relative to this file's root. */
-    private static String linkTarget(Section s, String root) {
-        for (int at = 0; at < s.body.size(); at++) {
-            String line = s.body.get(at);
-            if (!line.startsWith("\"SymbolicLinkValue\"=hex(6):")) continue;
-            StringBuilder data = new StringBuilder(line.substring(line.indexOf(':') + 1));
-            while (data.length() > 0 && data.charAt(data.length() - 1) == '\\' && at + 1 < s.body.size()) {
-                data.setLength(data.length() - 1);
-                data.append(s.body.get(++at).trim());
-            }
-            try {
-                List<Byte> raw = new ArrayList<>();
-                for (String part : data.toString().split(",")) if (!part.trim().isEmpty()) raw.add((byte) Integer.parseInt(part.trim(), 16));
-                byte[] bytes = new byte[raw.size()];
-                for (int i = 0; i < bytes.length; i++) bytes[i] = raw.get(i);
-                String target = strip(new String(bytes, StandardCharsets.UTF_16LE));
-                if (!root.isEmpty() && target.toLowerCase(Locale.ROOT).startsWith(root + "\\")) return target.substring(root.length() + 1);
-            } catch (NumberFormatException e) {
-                return null;
-            }
-            return null;
-        }
-        return null;
-    }
-
-    /** The key Wine really keeps [key] in: a path through a link key leads to the link's target. */
-    String resolve(String key) {
-        key = strip(key);
-        for (int round = 0; round < 8; round++) {
-            String lower = key.toLowerCase(Locale.ROOT);
-            boolean moved = false;
-            for (Map.Entry<String, String> l : links.entrySet()) {
-                String link = l.getKey();
-                if (lower.equals(link) || lower.startsWith(link + "\\")) {
-                    key = l.getValue() + key.substring(link.length());
-                    moved = true;
-                    break;
-                }
-            }
-            if (!moved) return key;
-        }
-        return key;
-    }
-
-    static String parseKey(String line) {
-        int end = -1;
-        for (int i = 1; i < line.length(); i++) {
-            char c = line.charAt(i);
-            if (c == '\\') {
-                i++;
-                continue;
-            }
-            if (c == ']') {
-                end = i;
-                break;
-            }
-        }
-        return end < 0 ? null : unescape(line.substring(1, end));
-    }
-
-    // ------------------------------------------------------------- escaping, as Wine writes it
+    private static native String[] nativeStage(long handle, String[] edits) throws IOException;
+    private static native long nativeOpen(byte[] path, boolean allowMissing) throws IOException;
+    private static native void nativeClose(long handle);
+    private static native void nativeSave(long handle, boolean claimed) throws IOException;
+    private static native String nativeGet(long handle, String key, String name);
+    private static native boolean nativePut(long handle, String key, String name, String line, boolean create);
+    private static native boolean nativeKey(long handle, String key, int op);
+    private static native String[] nativeRows(long handle, boolean values);
 
     static String escape(String text, String extra) {
         StringBuilder out = new StringBuilder();
@@ -142,7 +100,7 @@ public final class WineRegistryFile {
             else if (c == '\r') out.append("\\r");
             else if (c == '\t') out.append("\\t");
             else if (c == '\0') out.append("\\0");
-            else if (c < ' ' || c > '~') out.append(String.format("\\x%04x", (int) c));
+            else if (c < ' ' || c > '~') out.append(String.format(Locale.ROOT, "\\x%04x", (int) c));
             else out.append(c);
         }
         return out.toString();
@@ -180,16 +138,6 @@ public final class WineRegistryFile {
         return out.toString();
     }
 
-    static String keyLine(String key) {
-        StringBuilder b = new StringBuilder("[");
-        String[] parts = strip(key).split("\\\\");
-        for (int i = 0; i < parts.length; i++) {
-            if (i > 0) b.append("\\\\");
-            b.append(escape(parts[i], "[]"));
-        }
-        return b.append(']').toString();
-    }
-
     /** name=data as one registry file line; null for a kind that has no line of its own. */
     static String valueLine(String name, String kind, Object data) {
         String head = name.isEmpty() ? "@" : "\"" + escape(name, "") + "\"";
@@ -204,13 +152,13 @@ public final class WineRegistryFile {
             }
             case "dword": {
                 long v = data instanceof Number ? ((Number) data).longValue() : Long.parseLong(String.valueOf(data).trim());
-                return head + "=dword:" + String.format("%08x", v & 0xFFFFFFFFL);
+                return head + "=dword:" + String.format(Locale.ROOT, "%08x", v & 0xFFFFFFFFL);
             }
             case "binary": {
                 String digits = String.valueOf(data).toLowerCase(Locale.ROOT).replaceAll("[^0-9a-f]", "");
                 StringBuilder b = new StringBuilder(head).append("=hex:");
                 for (int i = 0; i + 1 < digits.length(); i += 2) {
-                    if (i > 0) b.append(',');
+                    if (i > 0) b.append(i % 48 == 0 ? ",\\\n  " : ",");
                     b.append(digits, i, i + 2);
                 }
                 return b.toString();
@@ -220,138 +168,14 @@ public final class WineRegistryFile {
     }
 
     private static final Pattern STRING_LINE = Pattern.compile("^(?:@|\"(?:[^\"\\\\]|\\\\.)*\")=(?:str\\(2\\):)?\"((?:[^\"\\\\]|\\\\.)*)\"\\s*$");
-    private static final Pattern NAME = Pattern.compile("^\"((?:[^\"\\\\]|\\\\.)*)\"=");
-
     /** The text of a string value line (plain or str(2)), or null for any other kind. */
     public static String stringOf(String line) {
         Matcher m = STRING_LINE.matcher(line);
         return m.matches() ? unescape(m.group(1)) : null;
     }
 
-    private static String valueName(String line) {
-        if (line.startsWith("@=")) return "";
-        Matcher m = NAME.matcher(line);
-        return m.find() ? unescape(m.group(1)).toLowerCase(Locale.ROOT) : null;
-    }
-
-    // ------------------------------------------------------------- values
-
-    private Section section(String key) {
-        return index.get(resolve(key).toLowerCase(Locale.ROOT));
-    }
-
-    /** {first, last + 1} of the value's lines in its section's body, or null. */
-    private int[] find(Section s, String name) {
-        String wanted = name.toLowerCase(Locale.ROOT);
-        int n = 0;
-        while (n < s.body.size()) {
-            int last = n;
-            while (s.body.get(last).endsWith("\\") && last + 1 < s.body.size()) last++;
-            if (wanted.equals(valueName(s.body.get(n)))) return new int[]{n, last + 1};
-            n = last + 1;
-        }
-        return null;
-    }
-
-    /** Every value in the file: {its key as written, its name in lower case ("" for the default), its line(s)}. */
-    public List<String[]> values() {
-        List<String[]> out = new ArrayList<>();
-        for (Section s : sections) {
-            String key = parseKey(s.header);
-            if (key == null) continue;
-            int n = 0;
-            while (n < s.body.size()) {
-                int last = n;
-                while (s.body.get(last).endsWith("\\") && last + 1 < s.body.size()) last++;
-                String name = valueName(s.body.get(n));
-                if (name != null) out.add(new String[]{key, name, String.join("\n", s.body.subList(n, last + 1))});
-                n = last + 1;
-            }
-        }
-        return out;
-    }
-
-    /** Every key in the file, as written. */
-    public List<String> keys() {
-        List<String> out = new ArrayList<>();
-        for (Section s : sections) {
-            String key = parseKey(s.header);
-            if (key != null) out.add(key);
-        }
-        return out;
-    }
-
-    /** Takes [key] out when it holds no values (nor a link) and has no keys under it; true if it did. */
-    public boolean removeKeyIfEmpty(String key) {
-        String lower = resolve(key).toLowerCase(Locale.ROOT);
-        Section s = index.get(lower);
-        if (s == null) return false;
-        for (String line : s.body) {
-            if (!line.isEmpty() && !line.startsWith("#time=") && !line.startsWith("#class=")) return false;
-        }
-        String below = lower + "\\";
-        for (String k : index.keySet()) if (k.startsWith(below)) return false;
-        sections.remove(s);
-        index.remove(lower);
-        changed = true;
-        return true;
-    }
-
-    public String get(String key, String name) {
-        Section s = section(key);
-        if (s == null) return null;
-        int[] f = find(s, name);
-        return f == null ? null : String.join("\n", s.body.subList(f[0], f[1]));
-    }
-
-    public void ensureKey(String key) {
-        key = resolve(key);
-        String lower = key.toLowerCase(Locale.ROOT);
-        if (index.containsKey(lower)) return;
-        long now = System.currentTimeMillis();
-        // Keep the file's last blank line after the new key, as Wine writes it.
-        Section last = sections.isEmpty() ? null : sections.get(sections.size() - 1);
-        List<String> tail = last != null ? last.body : preamble;
-        while (!tail.isEmpty() && tail.get(tail.size() - 1).isEmpty()) tail.remove(tail.size() - 1);
-        tail.add("");
-        Section s = new Section();
-        s.header = keyLine(key) + " " + (now / 1000);
-        s.body.add(String.format("#time=%x", now * 10000 + 116444736000000000L));
-        s.body.add("");
-        sections.add(s);
-        index.put(lower, s);
-        changed = true;
-    }
-
-    /** Sets the value's line(s) to [raw], or removes the value when [raw] is null; true if that changed it. */
-    public boolean put(String key, String name, String raw) {
-        Section s = section(key);
-        int[] f = s == null ? null : find(s, name);
-        if (raw == null) {
-            if (f == null) return false;
-            s.body.subList(f[0], f[1]).clear();
-            changed = true;
-            return true;
-        }
-        List<String> lines = new ArrayList<>();
-        for (String l : raw.split("\n", -1)) lines.add(l);
-        if (f != null) {
-            if (s.body.subList(f[0], f[1]).equals(lines)) return false;
-            s.body.subList(f[0], f[1]).clear();
-            s.body.addAll(f[0], lines);
-        } else {
-            ensureKey(key);
-            s = section(key);
-            int end = s.body.size();
-            while (end > 0 && s.body.get(end - 1).isEmpty()) end--;
-            s.body.addAll(end, lines);
-        }
-        changed = true;
-        return true;
-    }
-
     /** Writes [v] (its hive's file is this one); counts it in [written] when it changed anything. */
-    public void apply(RegValue v) {
+    public synchronized void apply(RegValue v) {
         if (v.type.equals("key")) {
             ensureKey(v.key);
             return;
@@ -379,26 +203,5 @@ public final class WineRegistryFile {
         else items.add(0, item);
         boolean expand = current == null || current.contains("=str(2):");
         return valueLine(name, expand ? "expand_sz" : "sz", String.join(separator, items));
-    }
-
-    public void save() throws IOException {
-        if (!changed) return;
-        StringBuilder out = new StringBuilder();
-        boolean first = true;
-        for (String l : preamble) {
-            if (!first) out.append('\n');
-            out.append(l);
-            first = false;
-        }
-        for (Section s : sections) {
-            if (!first) out.append('\n');
-            out.append(s.header);
-            first = false;
-            for (String l : s.body) out.append('\n').append(l);
-        }
-        File temp = new File(path.getParentFile(), "." + path.getName() + ".wrtmp");
-        Files.write(temp.toPath(), out.toString().getBytes(StandardCharsets.ISO_8859_1));
-        Files.move(temp.toPath(), path.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-        changed = false;
     }
 }

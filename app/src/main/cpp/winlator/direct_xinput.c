@@ -64,10 +64,7 @@ Java_com_winlator_cmod_inputcontrols_DirectXInputSlots_nativeOpen(JNIEnv *env, j
     return (jlong)(intptr_t)map;
 }
 
-JNIEXPORT void JNICALL
-Java_com_winlator_cmod_inputcontrols_DirectXInputSlots_nativePublish(
-        JNIEnv *env, jclass type, jlong handle, jboolean connected, jint buttons,
-        jint lx, jint ly, jint rx, jint ry, jint lt, jint rt, jint hat_x, jint hat_y) {
+void winlite_publish_pad(jlong handle, jboolean connected, jint buttons, const jint *axes) {
     Word *map = (Word *)(intptr_t)handle;
     uint32_t published = get(&map[PUBLISHED]);
     Word *prev = copy_at(map, published) + 1;
@@ -76,7 +73,7 @@ Java_com_winlator_cmod_inputcontrols_DirectXInputSlots_nativePublish(
     uint32_t unplug = get(&prev[COPY_UNPLUGS]) + (prev_flags != 0 && flags == 0);
     /* WinLite has L3/R3 at 8/9. The shared format reserves 8 for Guide. */
     uint32_t pressed = ((uint32_t)buttons & 0xff) | (((uint32_t)buttons & 0x300) << 1);
-    const jint axes[AXIS_COUNT] = {lx, ly, rx, ry, lt, rt, hat_x, hat_y};
+
     uint32_t counts[BUTTON_COUNT];
     bool changed = flags != prev_flags;
     for (unsigned i = 0; i < BUTTON_COUNT; ++i) {
@@ -110,4 +107,11 @@ Java_com_winlator_cmod_inputcontrols_DirectXInputSlots_nativeClose(JNIEnv *env, 
     Word *map = (Word *)(intptr_t)handle;
     atomic_store_explicit(&map[RETIRED], 1, memory_order_release);
     munmap(map, FILE_BYTES);
+}
+
+JNIEXPORT void JNICALL
+Java_com_winlator_cmod_inputcontrols_DirectXInputSlots_nativeDisconnect(
+        JNIEnv *env, jclass type, jlong handle) {
+    const jint axes[AXIS_COUNT] = {0};
+    winlite_publish_pad(handle, JNI_FALSE, 0, axes);
 }

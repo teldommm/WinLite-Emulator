@@ -1,6 +1,8 @@
 package com.winlator.cmod.widget;
 
 import android.content.Context;
+import com.winlator.cmod.core.NativeMetrics;
+import java.util.concurrent.ScheduledFuture;
 import android.content.SharedPreferences;
 import android.util.AttributeSet;
 import android.view.LayoutInflater;
@@ -17,8 +19,6 @@ import com.winlator.cmod.container.Shortcut;
 import com.winlator.cmod.core.GPUInformation;
 import com.winlator.cmod.core.StringUtils;
 
-import java.io.BufferedReader;
-import java.io.FileReader;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -31,7 +31,9 @@ public class FrameRating extends FrameLayout implements Runnable {
     private float lastFPS = 0;
     private boolean nativeFrameMeter;
     private long nativeFrames, nativeElapsedMs;
-    private String totalRAM = null;
+    private final long[] memory = new long[NativeMetrics.COUNT];
+    private ScheduledFuture<?> memoryJob;
+    private volatile String ramLabel = "N/A";
     private final TextView tvFPS;
     private final TextView tvRenderer;
     private final TextView tvGPU;
@@ -71,7 +73,6 @@ public class FrameRating extends FrameLayout implements Runnable {
         tvGPU = view.findViewById(R.id.TVGPU);
         tvGPU.setText(GPUInformation.getRenderer(graphicsDriverConfig.get("version").toString(), context));
         tvRAM = view.findViewById(R.id.TVRAM);
-        totalRAM = getTotalRAM();
         this.graphicsDriverConfig = graphicsDriverConfig;
         addView(view);
         if (view instanceof ViewGroup) {
@@ -117,33 +118,20 @@ public class FrameRating extends FrameLayout implements Runnable {
         setScaleY(scale);
     }
 
-    private String getTotalRAM() {
-        long[] mem = readMeminfo();
-        return mem[0] > 0 ? StringUtils.formatBytes(mem[0] * 1024L) : "N/A";
+    private void startMemory() {
+        if (memoryJob != null) return;
+        memoryJob = NativeMetrics.every(SAMPLE_MS, () -> {
+            NativeMetrics.read(NativeMetrics.MEMORY, memory);
+            long total = memory[NativeMetrics.TOTAL_KIB], avail = memory[NativeMetrics.AVAILABLE_KIB];
+            ramLabel = total > 0 && avail >= 0
+                    ? StringUtils.formatBytes((total - avail) * 1024L, false)
+                        + " GB Used / " + StringUtils.formatBytes(total * 1024L) + " Total" : "N/A";
+        });
     }
 
-    private long[] readMeminfo() {
-        long total = -1, avail = -1;
-        try (BufferedReader r = new BufferedReader(new FileReader("/proc/meminfo"))) {
-            String line;
-            while ((line = r.readLine()) != null) {
-                if (line.startsWith("MemTotal:"))          total = parseMeminfoKb(line);
-                else if (line.startsWith("MemAvailable:")) { avail = parseMeminfoKb(line); break; }
-            }
-        } catch (Exception ignored) {}
-        return new long[]{total, avail};
-    }
-
-    private long parseMeminfoKb(String line) {
-        try { return Long.parseLong(line.trim().split("\\s+")[1]); }
-        catch (Exception e) { return -1; }
-    }
-
-    private String getAvailableRAM() {
-        long[] mem = readMeminfo();
-        if (mem[0] <= 0 || mem[1] < 0) return "N/A";
-        long usedKb = mem[0] - mem[1];
-        return StringUtils.formatBytes(usedKb * 1024L, false);
+    private void stopMemory() {
+        if (memoryJob != null) memoryJob.cancel(false);
+        memoryJob = null;
     }
 
     private void refreshRendererText() {
@@ -172,6 +160,7 @@ public class FrameRating extends FrameLayout implements Runnable {
     }
 
     private void resetFrameStats() {
+        stopMemory();
         removeCallbacks(this);
         resetFrameCounter();
     }
@@ -302,12 +291,14 @@ public class FrameRating extends FrameLayout implements Runnable {
             if (getVisibility() == VISIBLE) update();
         } else {
             removeCallbacks(this);
+            stopMemory();
         }
     }
 
     @Override
     protected void onDetachedFromWindow() {
         removeCallbacks(this);
+        stopMemory();
         super.onDetachedFromWindow();
     }
 
@@ -324,7 +315,8 @@ public class FrameRating extends FrameLayout implements Runnable {
             lastSampleNs = now;
         }
         tvFPS.setText(String.format(Locale.ENGLISH, "%.1f", lastFPS));
-        tvRAM.setText(getAvailableRAM() + " GB Used / " + totalRAM + " Total");
+        startMemory();
+        tvRAM.setText(ramLabel);
         removeCallbacks(this);
         postDelayed(this, SAMPLE_MS);
     }

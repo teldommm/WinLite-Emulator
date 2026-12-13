@@ -186,8 +186,7 @@ public class ContainerManager {
         File dstDir = new File(homeDir, ImageFs.USER + "-" + id);
         if (!dstDir.mkdirs()) return;
 
-        // Use the refactored copy method that doesn't require a Context for File operations
-        if (!FileUtils.copy(srcContainer.getRootDir(), dstDir, file -> FileUtils.chmod(file, 0771))) {
+        if (!FileUtils.copyWithMode(srcContainer.getRootDir(), dstDir, 0771)) {
             FileUtils.delete(dstDir);
             return;
         }
@@ -288,7 +287,8 @@ public class ContainerManager {
                 dstFile = onExtractFileListener.onExtractFile(dstFile, 0);
                 if (dstFile == null) continue;
             }
-            FileUtils.copy(file, dstFile);
+            if (!FileUtils.isSymlink(file) && !FileUtils.copy(file, dstFile))
+                throw new JSONException("Could not copy " + dllName);
         }
     }
 

@@ -1,6 +1,6 @@
 package com.winlator.cmod.steam
 
-import android.os.SystemClock
+import com.winlator.cmod.core.NativeFileIndex
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -20,6 +20,7 @@ import java.io.File
 import java.nio.file.Files
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import org.json.JSONObject
 
 @Composable
@@ -66,15 +67,9 @@ private fun formatSteamEstimate(bytes: Long): String =
 
 internal suspend fun steamDiskSize(directory: File): String? {
     if (!directory.isDirectory || Files.isSymbolicLink(directory.toPath())) return null
-    val deadline = SystemClock.uptimeMillis() + 3000L
-    var bytes = 0L
-    var entries = 0
-    for (file in directory.walkTopDown().onEnter { !Files.isSymbolicLink(it.toPath()) }) {
-        if (entries++ % 256 == 0) currentCoroutineContext().ensureActive()
-        if (entries > 150_000 || SystemClock.uptimeMillis() > deadline) {
-            return bytes.takeIf { it > 0 }?.let { formatBinarySize(it) + "+" }
-        }
-        if (file.isFile && !Files.isSymbolicLink(file.toPath())) bytes += file.length()
-    }
-    return formatBinarySize(bytes)
+    val context = currentCoroutineContext()
+    val size = NativeFileIndex.measure(directory, 150_000, 3000L) { !context.isActive }
+    context.ensureActive()
+    if (size.partial && size.bytes == 0L) return null
+    return formatBinarySize(size.bytes) + if (size.partial) "+" else ""
 }

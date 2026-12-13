@@ -1,12 +1,7 @@
 #pragma once
 
-#include <stdbool.h>
-#include <stddef.h>
-#include <stdint.h>
-
-#ifdef __cplusplus
-extern "C" {
-#endif
+#include <cstdint>
+#include <cstddef>
 
 typedef enum LsfgStatus {
     LSFG_OK = 0,
@@ -32,26 +27,33 @@ typedef enum LsfgVariant {
 #define LSFG_SHADER_PERF_LAST   302u
 #define LSFG_SHADER_COUNT       25u
 
-typedef struct LsfgModule {
-    uint32_t  id;
-    uint32_t* words;
-    uint32_t  word_count;
-} LsfgModule;
+#include <array>
+#include <vector>
+#include <string>
 
-typedef struct LsfgModuleSet {
-    LsfgModule  modules[LSFG_SHADER_COUNT];
-    uint32_t    count;
-    LsfgVariant variant;
-} LsfgModuleSet;
+inline constexpr auto LsfgIds=[] {
+    std::array<uint32_t,LSFG_SHADER_COUNT> list{LSFG_SHADER_MIPMAPS,LSFG_SHADER_GENERATE};
+    for (std::size_t i=2;i<list.size();++i) list[i]=LSFG_SHADER_PERF_FIRST+i-2;
+    return list;
+}();
+static_assert(LsfgIds.back()==LSFG_SHADER_PERF_LAST);
 
-LsfgStatus lsfg_build_cache(const char* dll_path, const char* cache_path, bool prefer_fp16);
+struct LsfgModule {
+    uint32_t id;
+    const uint32_t* words;
+    uint32_t word_count;
+};
 
-LsfgStatus lsfg_load_modules(const char* cache_path, LsfgModuleSet* out_set);
+struct LsfgModuleSet {
+    std::vector<uint32_t> storage;
+    std::array<LsfgModule, LSFG_SHADER_COUNT> modules{};
+    LsfgVariant variant{LSFG_VARIANT_NONE};
+    LsfgModuleSet()=default;
+    LsfgModuleSet(const LsfgModuleSet&)=delete;
+    LsfgModuleSet& operator=(const LsfgModuleSet&)=delete;
+    LsfgModuleSet(LsfgModuleSet&&)=default;
+    LsfgModuleSet& operator=(LsfgModuleSet&&)=default;
+};
 
-void lsfg_release_modules(LsfgModuleSet* set);
-
-const uint32_t* lsfg_find_module(const LsfgModuleSet* set, uint32_t id, uint32_t* out_word_count);
-
-#ifdef __cplusplus
-}
-#endif
+LsfgStatus lsfg_install(const std::string& dll, const std::string& directory) noexcept;
+LsfgStatus lsfg_load_modules(const char* path, LsfgModuleSet& set) noexcept;

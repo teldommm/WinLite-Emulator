@@ -7,6 +7,7 @@
 #include <unordered_set>
 #include <android/native_window.h>
 #include <sys/epoll.h>
+#include <sys/types.h>
 #include "base/owned_descriptor.h"
 #include "core/atom_catalog.h"
 #include "core/client_id_ranges.h"
@@ -98,6 +99,8 @@ private:
     OwnedDescriptor shutdown_fd{};
     OwnedDescriptor completion_fd{};
     std::string bound_path;
+    dev_t bound_device{};
+    ino_t bound_inode{};
     const DisplayDimensions dimensions;
     AtomCatalog atoms;
     ClientIdRanges resource_ids;

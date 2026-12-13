@@ -3,28 +3,31 @@ package com.winlator.cmod.winhandler;
 import android.app.ActivityManager;
 import android.content.Context;
 import android.graphics.Bitmap;
-
 import com.winlator.cmod.XServerDisplayActivity;
+import com.winlator.cmod.core.CPUStatus;
+import com.winlator.cmod.core.NativeMetrics;
 import com.winlator.cmod.ui.ProcessRowData;
 import com.winlator.cmod.ui.TaskManagerPanelState;
-import com.winlator.cmod.xserver.XServer;
-
+import com.winlator.cmod.widget.NativeX11View;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.LongBuffer;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
-import java.util.Timer;
-import java.util.TimerTask;
+import java.util.Map;
+import java.util.concurrent.ScheduledFuture;
 
-// Pure data/polling engine now — no View references anywhere. Every visual concern
-// (styling, layout, the process list, the CPU/memory cards) moved to the Compose panel
-// in com.winlator.cmod.ui.TaskManagerSidebarPanel.kt; this class only talks to WinHandler,
-// CPUStatus and ActivityManager, then pushes results into the shared TaskManagerPanelState.
-public class TaskManagerSidebar implements OnGetProcessInfoListener {
+public final class TaskManagerSidebar {
+    static { System.loadLibrary("ludashix11"); }
+    private static native void nativeIcons(long display, byte[] records, long[] previousKeys,
+                                           long[] keys, byte[][] images);
+
     private final XServerDisplayActivity activity;
     private final TaskManagerPanelState state;
-    private final Object lock = new Object();
-    private final List<ProcessRowData> pending = new ArrayList<>();
-    private Timer timer;
+    private volatile Run active;
+    private ScheduledFuture<?> timer;
 
     public TaskManagerSidebar(XServerDisplayActivity activity, TaskManagerPanelState state) {
         this.activity = activity;
@@ -32,86 +35,98 @@ public class TaskManagerSidebar implements OnGetProcessInfoListener {
     }
 
     public void start() {
-        stop();
-        activity.getWinHandler().setOnGetProcessInfoListener(this);
-
-        timer = new Timer();
-        timer.schedule(new TimerTask() {
-            @Override
-            public void run() {
-                activity.getWinHandler().listProcesses();
-                activity.runOnUiThread(() -> {
-                    updateCPUInfo();
-                    updateMemoryInfo();
-                });
-            }
-        }, 0, 1000);
+        if (active != null) return;
+        Run run = new Run();
+        active = run;
+        activity.getWinHandler().setOnGetProcessInfoListener(run);
+        timer = NativeMetrics.every(1000, run::tick);
     }
 
     public void stop() {
-        if (timer != null) {
-            timer.cancel();
-            timer = null;
-        }
+        if (active == null) return;
+        active = null;
+        timer.cancel(false);
+        timer = null;
         activity.getWinHandler().setOnGetProcessInfoListener(null);
     }
 
     public void updateNow() {
-        activity.getWinHandler().listProcesses();
+        Run run = active;
+        if (run != null) activity.getWinHandler().listProcesses(run);
     }
 
-    @Override
-    public void onGetProcessInfo(int index, int numProcesses, ProcessInfo processInfo) {
-        activity.runOnUiThread(() -> {
-            synchronized (lock) {
-                if (numProcesses == 0) {
-                    pending.clear();
-                    state.setProcesses(new ArrayList<>());
-                    return;
-                }
+    // Only the serial metrics worker touches these caches. Each opening owns a
+    // separate listener so in-flight work cannot publish into another session.
+    private final class Run implements OnGetProcessInfoListener {
+        private final long[] metrics = new long[NativeMetrics.COUNT];
+        private long[] previousKeys = new long[0];
+        private Map<LongBuffer, Bitmap> icons = new HashMap<>();
+        private Map<Integer, ProcessInfo> rows = new HashMap<>();
+        private List<ProcessRowData> previous;
+        private String lastCpu, lastMemory;
 
-                XServer xServer = activity.getXServer();
-                int window = xServer.findWindowByProcessName(processInfo.name);
-                Bitmap icon = window != 0 ? xServer.getWindowIcon(window) : null;
-
-                ProcessRowData row = new ProcessRowData(
-                        processInfo.pid,
-                        processInfo.name,
-                        processInfo.name + (processInfo.wow64Process ? " *32" : ""),
-                        "PID: " + processInfo.pid,
-                        processInfo.getFormattedMemoryUsage(),
-                        processInfo.affinityMask,
-                        icon
-                );
-
-                if (index < pending.size()) pending.set(index, row);
-                else pending.add(row);
-
-                if (index == numProcesses - 1) {
-                    while (pending.size() > numProcesses) pending.remove(pending.size() - 1);
-                    state.setProcesses(new ArrayList<>(pending));
-                }
-            }
-        });
-    }
-
-    private void updateCPUInfo() {
-        short[] clockSpeeds = com.winlator.cmod.core.CPUStatus.getCurrentClockSpeeds();
-        if (clockSpeeds.length == 0) return;
-
-        int totalClockSpeed = 0;
-        short maxClockSpeed = 0;
-        for (int i = 0; i < clockSpeeds.length; i++) {
-            short clockSpeed = com.winlator.cmod.core.CPUStatus.getMaxClockSpeed(i);
-            totalClockSpeed += clockSpeeds[i];
-            maxClockSpeed = (short) Math.max(maxClockSpeed, clockSpeed);
+        void tick() {
+            if (active != this) return;
+            activity.getWinHandler().listProcesses(this);
+            NativeMetrics.read(NativeMetrics.CPU | NativeMetrics.MEMORY | NativeMetrics.FREQUENCY, metrics);
+            String cpu = CPUStatus.panelLabel(metrics);
+            long total = metrics[NativeMetrics.TOTAL_KIB], avail = metrics[NativeMetrics.AVAILABLE_KIB];
+            String memory = total > 0 && avail >= 0
+                    ? formatMemoryPair((total - avail) * 1024L, total * 1024L) : androidMemory();
+            if (cpu.equals(lastCpu) && memory.equals(lastMemory)) return;
+            lastCpu = cpu;
+            lastMemory = memory;
+            activity.runOnUiThread(() -> {
+                if (active != this) return;
+                state.setCpuLabel(cpu);
+                state.setMemoryLabel(memory);
+            });
         }
 
-        int avgClockSpeed = totalClockSpeed / clockSpeeds.length;
-        byte cpuUsagePercent = maxClockSpeed == 0 ? 0 :
-                (byte) (((float) avgClockSpeed / maxClockSpeed) * 100.0f);
+        @Override public void onProcesses(byte[] records) {
+            if (active == this) NativeMetrics.afterSamples(() -> publish(records));
+        }
 
-        state.setCpuLabel(cpuUsagePercent + "%");
+        private void publish(byte[] records) {
+            if (active != this) return;
+            int count = records.length / ProcessInfo.SIZE;
+            ByteBuffer data = ByteBuffer.wrap(records).order(ByteOrder.LITTLE_ENDIAN);
+            long[] keys = new long[4 * count];
+            byte[][] images = new byte[count][];
+            if (count > 0 && activity.getXServerView() instanceof NativeX11View view)
+                nativeIcons(view.nativeDisplayHandle(), records, previousKeys, keys, images);
+
+            Map<LongBuffer, Bitmap> nextIcons = new HashMap<>();
+            Map<Integer, ProcessInfo> nextRows = new HashMap<>();
+            List<ProcessRowData> next = new ArrayList<>(count);
+            for (int i = 0; i < count; ++i) {
+                Bitmap icon = null;
+                if (keys[i * 4] != 0) {
+                    LongBuffer key = LongBuffer.wrap(keys, i * 4, 4).slice();
+                    icon = icons.get(key);
+                    if (icon == null) icon = nextIcons.get(key);
+                    if (icon == null && images[i] != null) {
+                        ByteBuffer pixels = ByteBuffer.wrap(images[i]).order(ByteOrder.LITTLE_ENDIAN);
+                        icon = Bitmap.createBitmap(pixels.getInt(), pixels.getInt(), Bitmap.Config.ARGB_8888);
+                        icon.copyPixelsFromBuffer(pixels.slice());
+                    }
+                    if (icon != null) nextIcons.put(key, icon);
+                }
+                int offset = i * ProcessInfo.SIZE;
+                int pid = data.getInt(offset + 9);
+                ProcessInfo item = ProcessInfo.read(data, offset, pid, icon, rows.get(pid));
+                if (nextRows.put(pid, item) != null) return;
+                next.add(item.row);
+            }
+            previousKeys = keys;
+            icons = nextIcons;
+            rows = nextRows;
+            if (next.equals(previous)) return;
+            previous = next;
+            activity.runOnUiThread(() -> {
+                if (active == this) state.setProcesses(next);
+            });
+        }
     }
 
     private String formatMemoryPair(long usedBytes, long totalBytes) {
@@ -124,13 +139,13 @@ public class TaskManagerSidebar implements OnGetProcessInfoListener {
         return String.format(Locale.US, "%.0f / %.0f MB", usedBytes / mib, totalBytes / mib);
     }
 
-    private void updateMemoryInfo() {
+    private String androidMemory() {
         ActivityManager activityManager =
                 (ActivityManager) activity.getSystemService(Context.ACTIVITY_SERVICE);
         ActivityManager.MemoryInfo memoryInfo = new ActivityManager.MemoryInfo();
         activityManager.getMemoryInfo(memoryInfo);
         long usedMem = memoryInfo.totalMem - memoryInfo.availMem;
 
-        state.setMemoryLabel(formatMemoryPair(usedMem, memoryInfo.totalMem));
+        return formatMemoryPair(usedMem, memoryInfo.totalMem);
     }
 }

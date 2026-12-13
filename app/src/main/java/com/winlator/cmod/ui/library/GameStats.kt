@@ -1,14 +1,10 @@
 package com.winlator.cmod.ui.library
 
+import com.winlator.cmod.core.NativeFileIndex
 import android.content.Context
 import android.os.Environment
 import com.winlator.cmod.container.Shortcut
 import java.io.File
-import java.nio.file.FileVisitResult
-import java.nio.file.Files
-import java.nio.file.Path
-import java.nio.file.SimpleFileVisitor
-import java.nio.file.attribute.BasicFileAttributes
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -115,31 +111,9 @@ object GameStatsLoader {
         return broad.any { runCatching { it.canonicalPath }.getOrDefault(it.path) == target }
     }
 
-    // One stat per entry (walkFileTree hands over the attributes) and links are not followed, so
-    // nothing outside the folder is counted. Stops at MAX_ENTRIES or MAX_SCAN_MS ("+" shown).
     private fun folderSize(root: File): Pair<Long, Boolean> {
-        var total = 0L
-        var entries = 0
-        var truncated = false
-        val deadline = System.currentTimeMillis() + MAX_SCAN_MS
-        fun tick(): FileVisitResult {
-            if (++entries > MAX_ENTRIES || ((entries and 255) == 0 && System.currentTimeMillis() > deadline)) {
-                truncated = true
-                return FileVisitResult.TERMINATE
-            }
-            return FileVisitResult.CONTINUE
-        }
-        runCatching {
-            Files.walkFileTree(root.toPath(), object : SimpleFileVisitor<Path>() {
-                override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult = tick()
-                override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
-                    if (attrs.isRegularFile) total += attrs.size()
-                    return tick()
-                }
-                override fun visitFileFailed(file: Path, exc: java.io.IOException): FileVisitResult = FileVisitResult.CONTINUE
-            })
-        }
-        return total to truncated
+        val size = NativeFileIndex.measure(root, MAX_ENTRIES, MAX_SCAN_MS, null)
+        return size.bytes to size.partial
     }
 }
 

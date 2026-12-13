@@ -316,9 +316,7 @@ class WinLiteSteamSession : AutoCloseable {
         // PKZip single-entry wrapper ("PK").
         if (raw.size >= 4 && raw[0] == 0x50.toByte() && raw[1] == 0x4B.toByte()) {
             runCatching {
-                java.util.zip.ZipInputStream(raw.inputStream()).use { zin ->
-                    if (zin.nextEntry == null) null else zin.readBytes()
-                }
+                com.winlator.cmod.core.NativeZip.single(raw, rawFileSize)
             }.getOrNull()?.let { if (it.size == rawFileSize) return it }
         }
         // gzip (0x1f 0x8b).

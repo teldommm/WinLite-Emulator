@@ -1,9 +1,9 @@
 package com.winlator.cmod.components.offline;
 
+import com.winlator.cmod.core.FileUtils;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
-import java.nio.file.StandardCopyOption;
 import java.util.Locale;
 
 /**
@@ -36,12 +36,10 @@ public final class PrefixPlacer {
         File target = resolve(prefix, rel);
         File folder = target.getParentFile();
         if (!folder.isDirectory() && !folder.mkdirs()) throw new IOException("could not make " + folder);
-        if (!Files.isSymbolicLink(target.toPath()) && target.isFile() && target.length() == src.length() && sameBytes(src, target)) {
+        if (!Files.isSymbolicLink(target.toPath()) && target.isFile() && target.length() == src.length() && FileUtils.contentEquals(src, target)) {
             return false;
         }
-        File temp = new File(folder, "." + target.getName() + ".placetmp");
-        Files.copy(src.toPath(), temp.toPath(), StandardCopyOption.REPLACE_EXISTING);
-        Files.move(temp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        if (!FileUtils.copy(src, target)) throw new IOException("Cannot place " + target);
         return true;
     }
 
@@ -66,25 +64,5 @@ public final class PrefixPlacer {
         String lower = name.toLowerCase(Locale.ROOT);
         for (File f : all) if (f.getName().toLowerCase(Locale.ROOT).equals(lower) && !f.isDirectory()) return f;
         return null;
-    }
-
-    private static boolean sameBytes(File a, File b) {
-        try (java.io.InputStream x = new java.io.BufferedInputStream(new java.io.FileInputStream(a));
-             java.io.InputStream y = new java.io.BufferedInputStream(new java.io.FileInputStream(b))) {
-            byte[] p = new byte[1 << 16], q = new byte[1 << 16];
-            while (true) {
-                int n = x.read(p);
-                if (n < 0) return y.read() < 0;
-                int m = 0;
-                while (m < n) {
-                    int r = y.read(q, m, n - m);
-                    if (r < 0) return false;
-                    m += r;
-                }
-                for (int i = 0; i < n; i++) if (p[i] != q[i]) return false;
-            }
-        } catch (IOException e) {
-            return false;
-        }
     }
 }

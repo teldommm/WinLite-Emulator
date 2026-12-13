@@ -3,7 +3,7 @@
 
 #include "lsfg_shaders.hpp"
 #include "lsfg_common.hpp"
-#include "lsfg_dll.h"
+#include <algorithm>
 
 #include <android/log.h>
 
@@ -15,7 +15,7 @@ namespace lsfg {
 LsfgShaders::LsfgShaders(const Device& device_, const std::string& cache_path, bool allow_fp16)
     : device{device_.Handle()} {
     LsfgModuleSet set{};
-    const LsfgStatus status = lsfg_load_modules(cache_path.c_str(), &set);
+    const LsfgStatus status = lsfg_load_modules(cache_path.c_str(), set);
     if (status != LSFG_OK) {
         SHADER_LOGE("Shader cache unusable (status %d)", static_cast<int>(status));
         return;
@@ -23,13 +23,11 @@ LsfgShaders::LsfgShaders(const Device& device_, const std::string& cache_path, b
 
     if (set.variant == LSFG_VARIANT_FP16 && !allow_fp16) {
         SHADER_LOGE("FP16 shaders require shaderFloat16 on the selected driver");
-        lsfg_release_modules(&set);
         return;
     }
 
-    for (uint32_t i = 0; i < set.count; i++) {
-        const LsfgModule& module = set.modules[i];
-
+    for (size_t i = 0; i < modules.size(); ++i) {
+        const auto& module = set.modules[i];
         VkShaderModuleCreateInfo module_ci{};
         module_ci.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
         module_ci.codeSize = static_cast<size_t>(module.word_count) * sizeof(uint32_t);
@@ -38,19 +36,13 @@ LsfgShaders::LsfgShaders(const Device& device_, const std::string& cache_path, b
         VkShaderModule handle = VK_NULL_HANDLE;
         if (vkd.CreateShaderModule(device, &module_ci, nullptr, &handle) != VK_SUCCESS) {
             SHADER_LOGE("vkCreateShaderModule failed for shader %u", module.id);
-            lsfg_release_modules(&set);
             Release();
             return;
         }
-        modules.emplace(module.id, handle);
+        modules[i] = handle;
     }
 
-    lsfg_release_modules(&set);
-    valid = modules.size() == LSFG_SHADER_COUNT;
-    if (!valid) {
-        SHADER_LOGE("Expected %u shader modules, got %zu", LSFG_SHADER_COUNT, modules.size());
-        Release();
-    }
+    valid = true;
 }
 
 LsfgShaders::~LsfgShaders() {
@@ -59,17 +51,19 @@ LsfgShaders::~LsfgShaders() {
 
 void LsfgShaders::Release() {
     if (device != VK_NULL_HANDLE) {
-        for (auto& [id, module] : modules) {
-            vkd.DestroyShaderModule(device, module, nullptr);
+        for (auto& module : modules) {
+            if (module) vkd.DestroyShaderModule(device, module, nullptr);
+            module = VK_NULL_HANDLE;
         }
     }
-    modules.clear();
+    valid = false;
     valid = false;
 }
 
 VkShaderModule LsfgShaders::Get(uint32_t shader_id) const {
-    const auto it = modules.find(shader_id);
-    return it == modules.end() ? VK_NULL_HANDLE : it->second;
+    auto it = std::lower_bound(LsfgIds.begin(), LsfgIds.end(), shader_id);
+    if (it == LsfgIds.end() || *it != shader_id) return VK_NULL_HANDLE;
+    return modules[it - LsfgIds.begin()];
 }
 
 }

@@ -2,6 +2,7 @@
 #include <sys/eventfd.h>
 #include <sys/socket.h>
 #include <sys/un.h>
+#include <sys/stat.h>
 #include <cerrno>
 #include "core/key_state.h"
 #include "core/pointer_input.h"
@@ -36,33 +37,53 @@ void DisplayRuntime::Start(const std::string& path, const std::string& shm_path)
     if (server_thread.joinable()) return;
     if (path.empty() || path.size() >= sizeof(sockaddr_un::sun_path))
         throw std::runtime_error("X11 socket path is too long");
-    shm_manager = std::make_unique<SysvSegments>(shm_path);
-    server_fd.Reset(socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0));
-    if (!server_fd) throw std::runtime_error("Cannot create native X11 socket");
-    sockaddr_un address{}; address.sun_family = AF_UNIX;
-    memcpy(address.sun_path, path.c_str(), path.size() + 1);
-    // Refuse to replace an occupied X11 socket.
-    if (bind(server_fd.Get(), reinterpret_cast<sockaddr*>(&address), sizeof(address)) < 0)
-        throw std::runtime_error("Cannot bind native X11 socket (display already occupied?)");
-    bound_path = path;
-    if (listen(server_fd.Get(), 128) < 0) throw std::runtime_error("Cannot listen on native X11 socket");
-    epoll_fd.Reset(epoll_create1(EPOLL_CLOEXEC));
-    shutdown_fd.Reset(eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC));
-    if (!epoll_fd || !shutdown_fd || !completion_fd)
-        throw std::runtime_error("Cannot create native X11 event loop");
-    for (int fd : {server_fd.Get(), shutdown_fd.Get(), completion_fd.Get()}) {
-        epoll_event event{}; event.events = EPOLLIN; event.data.fd = fd;
-        if (epoll_ctl(epoll_fd.Get(), EPOLL_CTL_ADD, fd, &event) < 0)
-            throw std::runtime_error("Cannot register native X11 event source");
+    std::string socketPath(path);
+    try {
+        shm_manager = std::make_unique<SysvSegments>(shm_path);
+        server_fd.Reset(socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0));
+        if (!server_fd) throw std::runtime_error("Cannot create native X11 socket");
+        sockaddr_un address{}; address.sun_family = AF_UNIX;
+        memcpy(address.sun_path, path.c_str(), path.size() + 1);
+        // Refuse to replace an occupied X11 socket.
+        if (bind(server_fd.Get(), reinterpret_cast<sockaddr*>(&address), sizeof(address)) < 0)
+            throw std::runtime_error("Cannot bind native X11 socket (display already occupied?)");
+        struct stat identity{};
+        if (lstat(path.c_str(), &identity) != 0 || !S_ISSOCK(identity.st_mode))
+            throw std::runtime_error("Cannot identify native X11 socket");
+        bound_device = identity.st_dev;
+        bound_inode = identity.st_ino;
+        bound_path.swap(socketPath);
+        if (listen(server_fd.Get(), 128) < 0) throw std::runtime_error("Cannot listen on native X11 socket");
+        epoll_fd.Reset(epoll_create1(EPOLL_CLOEXEC));
+        shutdown_fd.Reset(eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC));
+        if (!epoll_fd || !shutdown_fd || !completion_fd)
+            throw std::runtime_error("Cannot create native X11 event loop");
+        for (int fd : {server_fd.Get(), shutdown_fd.Get(), completion_fd.Get()}) {
+            epoll_event event{}; event.events = EPOLLIN; event.data.fd = fd;
+            if (epoll_ctl(epoll_fd.Get(), EPOLL_CTL_ADD, fd, &event) < 0)
+                throw std::runtime_error("Cannot register native X11 event source");
+        }
+        server_thread = std::thread([this] { RunLoop(); });
+    } catch (...) {
+        Shutdown();
+        shm_manager.reset();
+        throw;
     }
-    server_thread = std::thread([this] { RunLoop(); });
 }
 void DisplayRuntime::Shutdown() {
     if (server_thread.joinable()) {
-        uint64_t one = 1; (void)write(shutdown_fd.Get(), &one, sizeof(one));
+        while (eventfd_write(shutdown_fd.Get(), 1) < 0 && errno == EINTR) {}
         server_thread.join();
     }
-    if (!bound_path.empty()) { unlink(bound_path.c_str()); bound_path.clear(); }
+    epoll_fd.Reset();
+    shutdown_fd.Reset();
+    if (!bound_path.empty()) {
+        struct stat st{};
+        if (lstat(bound_path.c_str(), &st) == 0 && st.st_dev == bound_device &&
+                st.st_ino == bound_inode && S_ISSOCK(st.st_mode)) unlink(bound_path.c_str());
+        bound_path.clear();
+    }
+    server_fd.Reset();
 }
 void DisplayRuntime::NotifyScreen() {
     if (completion_fd) { uint64_t one = 1; (void)write(completion_fd.Get(), &one, sizeof(one)); }

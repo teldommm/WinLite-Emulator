@@ -21,7 +21,7 @@ struct MappedSegment final {
     const size_t size;
 };
 
-// Uses the five-byte GET_FD message implemented by SysVSHMRequestHandler.java.
+// Uses the five-byte GET_FD message implemented by SysvServer.
 // Aliases share one mapping, whose lifetime extends through in-flight accesses.
 class SysvSegments {
 public:

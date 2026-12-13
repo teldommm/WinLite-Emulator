@@ -1,47 +1,26 @@
 package com.winlator.cmod.core;
 
-import android.os.Process;
 import android.util.Log;
 
-import java.io.BufferedReader;
 import java.io.File;
-import java.io.FileInputStream;
-import java.io.FilenameFilter;
 import java.io.IOException;
-import java.io.InputStream;
-import java.io.InputStreamReader;
-import java.lang.reflect.Field;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
-import java.util.concurrent.Executors;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 public abstract class ProcessHelper {
     public static final boolean PRINT_DEBUG = true; // FIXME change to false
-    private static final ArrayList<Callback<String>> debugCallbacks = new ArrayList<>();
-    private static final byte SIGCONT = 18;
-    private static final byte SIGSTOP = 19;
-    private static final byte SIGTERM = 15;
-    private static final byte SIGKILL = 9;
-
+    private static final CopyOnWriteArrayList<Callback<String>> debugCallbacks = new CopyOnWriteArrayList<>();
     public static void suspendProcess(int pid) {
-        Process.sendSignal(pid, SIGSTOP);
-        Log.d("ProcessHelper", "Process suspended with pid: " + pid);
+        if (pid > 1) GuestProcesses.control(GuestProcesses.PAUSE, pid);
     }
 
     public static void resumeProcess(int pid) {
-        Process.sendSignal(pid, SIGCONT);
-        Log.d("ProcessHelper", "Process resumed with pid: " + pid);
+        if (pid > 1) GuestProcesses.control(GuestProcesses.RESUME, pid);
     }
 
-    public static void terminateProcess(int pid) {
-        Process.sendSignal(pid, SIGTERM);
-        Log.d("ProcessHelper", "Process terminated with pid: " + pid);
-    }
-
-    public static void killProcess(int pid) {
-        Process.sendSignal(pid, SIGKILL);
-        Log.d("ProcessHelper", "Process killed with pid: " + pid);
+    public static void killLauncher(int pid) {
+        if (pid > 1) GuestProcesses.control(GuestProcesses.KILL, pid);
     }
 
     /** File the Vulkan wrapper watches (WRAPPER_PIPELINE_CACHE_REQUEST); set when Wine is launched. */
@@ -125,21 +104,27 @@ public abstract class ProcessHelper {
 
     public static void terminateAllWineProcesses() {
         requestPipelineCacheSave();
-        for (String process : listRunningWineProcesses()) {
-            terminateProcess(Integer.parseInt(process));
-        }
+        GuestProcesses.control(GuestProcesses.TERMINATE, 0);
     }
 
     public static void pauseAllWineProcesses() {
-        for (String process : listRunningWineProcesses()) {
-            suspendProcess(Integer.parseInt(process));
-        }
+        GuestProcesses.control(GuestProcesses.PAUSE, 0);
     }
 
     public static void resumeAllWineProcesses() {
-        for (String process : listRunningWineProcesses()) {
-            resumeProcess(Integer.parseInt(process));
-        }
+        GuestProcesses.control(GuestProcesses.RESUME, 0);
+    }
+
+    /** Called from shutdown workers only. A stopped guest must resume before TERM. */
+    public static void shutdownWine() {
+        long session = GuestProcesses.session();
+        resumeAllWineProcesses();
+        requestPipelineCacheSave();
+        GuestProcesses.shutdown(session);
+    }
+
+    public static boolean hasRunningWineProcesses() {
+        return GuestProcesses.running();
     }
 
     public static int exec(String command) {
@@ -155,109 +140,43 @@ public abstract class ProcessHelper {
     }
 
     public static int exec(String command, String[] envp, File workingDir, Callback<Integer> terminationCallback) {
-        // The environment is not logged: it can hold a Steam login token.
-        Log.d("ProcessHelper", "cmd: " + command);
-
-        // Store env vars for future use
-        EnvironmentManager.setEnvVars(envp);
-
-        int pid = -1;
-        try {
-            Log.d("ProcessHelper", "Splitting command: " + command);
-            String[] splitCommand = splitCommand(command);
-            Log.d("ProcessHelper", "Split command result: " + Arrays.toString(splitCommand));
-            Log.d("ProcessHelper", "Starting process...");
-            ProcessBuilder pb = new ProcessBuilder(splitCommand);
-            pb.directory(workingDir);
-            pb.environment().putAll(EnvironmentManager.getEnvVars());
-            if (debugCallbacks.isEmpty()) {
-                File null_file = new File("/dev/null");
-                pb.redirectError(null_file);
-                pb.redirectOutput(null_file);
-            }
-            java.lang.Process process = pb.start();
-
-            // Accessing hidden field
-            Log.d("ProcessHelper", "Accessing hidden field to get PID");
-            Field pidField = process.getClass().getDeclaredField("pid");
-            pidField.setAccessible(true);
-            pid = pidField.getInt(process);
-            pidField.setAccessible(false);
-            Log.d("ProcessHelper", "Process started with pid: " + pid);
-
-            if (!debugCallbacks.isEmpty()) {
-                createDebugThread(process.getInputStream());
-                createDebugThread(process.getErrorStream());
-            }
-
-            if (terminationCallback != null) createWaitForThread(process, terminationCallback);
-
-        }
-        catch (Exception e) {
-            Log.e("ProcessHelper", "Error executing command: " + command, e);
-        }
-        return pid;
+        return launch(command, envp, workingDir, terminationCallback, false);
     }
 
-    private static void createDebugThread(final InputStream inputStream) {
-        Executors.newSingleThreadExecutor().execute(() -> {
-            try (BufferedReader reader = new BufferedReader(new InputStreamReader(inputStream))) {
-                String line;
-                while ((line = reader.readLine()) != null) {
-                    if (PRINT_DEBUG) System.out.println(line);
-                    synchronized (debugCallbacks) {
-                        if (!debugCallbacks.isEmpty()) {
-                            for (Callback<String> callback : debugCallbacks) callback.call(line);
-                        }
-                    }
-                }
-            }
-            catch (IOException e) {
-                Log.e("ProcessHelper", "Error in debug thread", e);
-            }
-        });
+    public static int execGuest(String command, String[] envp, File workingDir, Callback<Integer> callback) {
+        return launch(command, envp, workingDir, callback, true);
     }
 
-    private static void createWaitForThread(java.lang.Process process, final Callback<Integer> terminationCallback) {
-        Executors.newSingleThreadExecutor().execute(new Runnable() {
-            @Override
-            public void run() {
-                try {
-                    int status = process.waitFor();
-                    terminationCallback.call(status);
-                }
-                catch (InterruptedException e) {
-                    Log.e("ProcessHelper", "Error waiting for process termination", e);
-                }
-            }
-        });
+    private static int launch(String command, String[] envp, File workingDir,
+                              Callback<Integer> terminationCallback, boolean guest) {
+        return ProcessSupervisor.launch(splitCommand(command), envp, workingDir, terminationCallback,
+                guest, !debugCallbacks.isEmpty());
     }
 
-    public static void removeAllDebugCallbacks() {
-        synchronized (debugCallbacks) {
-            debugCallbacks.clear();
-            Log.d("ProcessHelper", "All debug callbacks removed");
+    public static boolean daemon(int pid, File executable, boolean stop) {
+        return GuestProcesses.daemon(pid, NativeFiles.path(executable), stop);
+    }
+
+    public static int runTimed(String[] command, String[] envp, File dir, int timeoutMs) throws IOException {
+        return ProcessSupervisor.run(command, envp, dir, timeoutMs);
+    }
+
+    static void debugLine(String line) {
+        if (PRINT_DEBUG) System.out.println(line);
+        for (Callback<String> callback : debugCallbacks) {
+            try { callback.call(line); }
+            catch (RuntimeException error) { Log.e("ProcessHelper", "Log listener failed", error); }
         }
     }
 
-    public static void addDebugCallback(Callback<String> callback) {
-        synchronized (debugCallbacks) {
-            if (!debugCallbacks.contains(callback)) debugCallbacks.add(callback);
-            Log.d("ProcessHelper", "Added debug callback: " + callback.toString());
-        }
-    }
-
-    public static void removeDebugCallback(Callback<String> callback) {
-        synchronized (debugCallbacks) {
-            debugCallbacks.remove(callback);
-            Log.d("ProcessHelper", "Removed debug callback: " + callback.toString());
-        }
-    }
+    public static void removeAllDebugCallbacks() { debugCallbacks.clear(); }
+    public static void addDebugCallback(Callback<String> callback) { debugCallbacks.addIfAbsent(callback); }
+    public static void removeDebugCallback(Callback<String> callback) { debugCallbacks.remove(callback); }
 
     public static String[] splitCommand(String command) {
         ArrayList<String> result = new ArrayList<>();
         boolean startedQuotes = false;
-        String value = "";
+        StringBuilder value = new StringBuilder();
         char currChar, nextChar;
         for (int i = 0, count = command.length(); i < count; i++) {
             currChar = command.charAt(i);
@@ -265,35 +184,35 @@ public abstract class ProcessHelper {
             if (startedQuotes) {
                 if (currChar == '"') {
                     startedQuotes = false;
-                    if (!value.isEmpty()) {
-                        value += '"';
-                        result.add(value);
-                        value = "";
+                    if (value.length() != 0) {
+                        value.append('"');
+                        result.add(value.toString());
+                        value.setLength(0);
                     }
                 }
-                else value += currChar;
+                else value.append(currChar);
             }
             else if (currChar == '"') {
                 startedQuotes = true;
-                value += '"';
+                value.append('"');
             }
             else {
                 nextChar = i < count-1 ? command.charAt(i+1) : '\0';
                 if (currChar == ' ' || (currChar == '\\' && nextChar == ' ')) {
                     if (currChar == '\\') {
-                        value += ' ';
+                        value.append(' ');
                         i++;
                     }
-                    else if (!value.isEmpty()) {
-                        result.add(value);
-                        value = "";
+                    else if (value.length() != 0) {
+                        result.add(value.toString());
+                        value.setLength(0);
                     }
                 }
                 else {
-                    value += currChar;
+                    value.append(currChar);
                     if (i == count-1) {
-                        result.add(value);
-                        value = "";
+                        result.add(value.toString());
+                        value.setLength(0);
                     }
                 }
             }
@@ -327,71 +246,9 @@ public abstract class ProcessHelper {
         return affinityMask;
     }
 
-    public static ArrayList<String> listRunningWineProcesses(){
-        File proc = new File("/proc");
-        String[] filters = {"wine", "exe"};
-        String[] allPids;
-        ArrayList<String> filteredPids = new ArrayList<String>();
-        List<String> filterList = Arrays.asList(filters);
-        allPids = proc.list(new FilenameFilter(){
-            public boolean accept(File proc, String filename){
-                return new File(proc, filename).isDirectory() && Character.isDigit(filename.charAt(0));
-            }
-        });
-        if (allPids == null) return filteredPids;
-
-        for (int index = 0; index < allPids.length; index++){
-            String data = "";
-            // Closed here: left to the GC, every call held one descriptor per process until a
-            // collection (and this runs every few seconds, every 50 ms while exiting).
-            try (BufferedReader br = new BufferedReader(new InputStreamReader(
-                    new FileInputStream(proc + "/" + allPids[index] + "/stat")))) {
-                data = br.readLine();
-            }
-            catch (IOException e) {}
-            if (data == null) data = "";
-
-            String cmdline = readCmdline(proc, allPids[index]);
-            String haystack = data + " " + cmdline;
-            for (String filter : filterList) {
-                if (haystack.contains(filter)) {
-                    filteredPids.add(allPids[index]);
-                    break;
-                }
-            }
-        }
-        return filteredPids;
+    public static ArrayList<String> listRunningWineProcesses() {
+        ArrayList<String> result = new ArrayList<>();
+        for (int id : GuestProcesses.pids()) result.add(Integer.toString(id));
+        return result;
     }
-
-    private static String readCmdline(File proc, String pid) {
-        try (FileInputStream stream =
-                     new FileInputStream(new File(proc, pid + "/cmdline"))) {
-            byte[] buffer = new byte[512];
-            int count = stream.read(buffer);
-            if (count <= 0) return "";
-
-            StringBuilder commandLine = new StringBuilder(count);
-            for (int i = 0; i < count; i++)
-                commandLine.append(buffer[i] == 0 ? ' ' : (char)buffer[i]);
-            return commandLine.toString();
-        }
-        catch (Exception e) {
-            return "";
-        }
-    }
-
-    public static int getProcessAffinityMask(int pid) {
-        try (BufferedReader br = new BufferedReader(
-                new InputStreamReader(new FileInputStream("/proc/" + pid + "/status")))) {
-            String line;
-            while ((line = br.readLine()) != null) {
-                if (line.startsWith("Cpus_allowed:")) {
-                    String hex = line.substring("Cpus_allowed:".length()).trim();
-                    return (int) Long.parseLong(hex, 16);
-                }
-            }
-        } catch (Exception e) {}
-        return 0;
-    }
-
 }

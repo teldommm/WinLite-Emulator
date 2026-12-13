@@ -1,5 +1,6 @@
 package com.winlator.cmod.steam
 
+import com.winlator.cmod.core.NativeFileIndex
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -33,9 +34,7 @@ import kotlinx.coroutines.withContext
             val shortcut = SteamGames.shortcut(context, id)
             val directory = SteamGames.directory(context, id)
             val suggested = SteamCatalog.executables(SteamGames.info(context, id), directory)
-            val files = directory.walkTopDown().onEnter { !java.nio.file.Files.isSymbolicLink(it.toPath()) }
-                .filter { it.isFile && it.extension.equals("exe", true) && it.canonicalFile.toPath().startsWith(directory.toPath()) }
-                .map { it.relativeTo(directory).invariantSeparatorsPath }.sorted().toList()
+            val files = NativeFileIndex.executables(directory)
             Triple(all, shortcut, (suggested + files).distinct())
         } }
         result.onSuccess { (all, old, files) -> containers = all; selected = all.firstOrNull { it.id == old?.container?.id } ?: all.firstOrNull(); executables = files; exe = old?.getExtra("steamExecutable").orEmpty() }

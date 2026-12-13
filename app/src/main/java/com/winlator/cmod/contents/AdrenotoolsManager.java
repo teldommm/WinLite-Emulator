@@ -22,11 +22,9 @@ import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
-import java.io.OutputStream;
+import com.winlator.cmod.core.NativeZip;
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.zip.ZipEntry;
-import java.util.zip.ZipInputStream;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -135,6 +133,7 @@ public class AdrenotoolsManager {
                         getAssetPath(id), staging, listener)) return "";
                 library = libraryIn(staging);
                 if (library.isEmpty()) return "";
+                GPUInformation.invalidateDriver(id);
                 if (directory.exists() && !FileUtils.delete(directory)) return "";
                 return staging.renameTo(directory) ? library : "";
             } catch (IOException e) {
@@ -181,6 +180,7 @@ public class AdrenotoolsManager {
         if (!isDriverId(id)) return;
         synchronized (AdrenotoolsManager.class) {
             File directory = new File(adrenotoolsContentDir, id);
+            GPUInformation.invalidateDriver(id);
             if (directory.exists() && !FileUtils.delete(directory)) {
                 Log.w("AdrenotoolsManager", "Could not remove driver " + id);
                 return;
@@ -273,6 +273,7 @@ public class AdrenotoolsManager {
                 File destination = new File(adrenotoolsContentDir, id);
                 if (destination.exists() || isFromResources(id)) throw new IOException("Driver already exists");
                 if (!base.renameTo(destination)) throw new IOException("Could not finalize driver installation");
+                GPUInformation.invalidateDriver(id);
             }
             return id;
         } catch (IOException | JSONException | SecurityException e) {
@@ -284,42 +285,9 @@ public class AdrenotoolsManager {
     }
 
     private void unpackDriver(Uri uri, File staging) throws IOException {
-        final long maxEntryBytes = 512L * 1024 * 1024;
-        final long maxArchiveBytes = 2 * maxEntryBytes;
-        byte[] buffer = new byte[32 * 1024];
-        long unpacked = 0;
-        int entries = 0;
         try (InputStream input = mContext.getContentResolver().openInputStream(uri)) {
             if (input == null) throw new IOException("Cannot open driver ZIP");
-            try (ZipInputStream zip = new ZipInputStream(input)) {
-                for (ZipEntry entry; (entry = zip.getNextEntry()) != null; zip.closeEntry()) {
-                    String name = entry.getName();
-                    if (++entries > 4096 || name.isEmpty() || name.startsWith("/") || name.indexOf('\\') >= 0) {
-                        throw new IOException("Invalid driver ZIP entry");
-                    }
-                    File target = new File(staging, name).getCanonicalFile();
-                    if (target.equals(staging) || !target.toPath().startsWith(staging.toPath())) {
-                        throw new IOException("Driver ZIP entry is outside staging");
-                    }
-                    if (entry.isDirectory()) {
-                        Files.createDirectories(target.toPath());
-                    } else {
-                        Files.createDirectories(target.getParentFile().toPath());
-                        long entryBytes = 0;
-                        try (OutputStream output = Files.newOutputStream(target.toPath(),
-                                java.nio.file.StandardOpenOption.CREATE_NEW, java.nio.file.StandardOpenOption.WRITE)) {
-                            for (int count; (count = zip.read(buffer)) != -1;) {
-                                unpacked += count;
-                                entryBytes += count;
-                                if (unpacked > maxArchiveBytes || entryBytes > maxEntryBytes) {
-                                    throw new IOException("Driver ZIP exceeds extraction limits");
-                                }
-                                output.write(buffer, 0, count);
-                            }
-                        }
-                    }
-                }
-            }
+            NativeZip.unpack(input, staging, null);
         }
     }
 

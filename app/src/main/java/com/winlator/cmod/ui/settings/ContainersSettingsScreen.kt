@@ -1,5 +1,6 @@
 package com.winlator.cmod.ui.settings
 
+import com.winlator.cmod.core.NativeFileIndex
 import com.winlator.cmod.ui.theme.ThemedDialogActionRow
 import com.winlator.cmod.ui.theme.WinZSpinner
 import com.winlator.cmod.R
@@ -75,7 +76,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.util.ArrayDeque
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.winlator.cmod.ui.theme.findActivity
@@ -545,24 +545,4 @@ private fun StorageValue(label: String, bytes: Long, emphasize: Boolean = false)
     }
 }
 
-private fun directorySize(root: File): Long {
-    if (!root.exists()) return 0L
-    if (root.isFile) return root.length().coerceAtLeast(0L)
-
-    var total = 0L
-    val stack = ArrayDeque<File>()
-    stack.add(root)
-    while (stack.isNotEmpty()) {
-        val current = stack.removeLast()
-        if (FileUtils.isSymlink(current)) continue
-        val files = current.listFiles() ?: continue
-        for (file in files) {
-            if (file.isDirectory) {
-                if (!FileUtils.isSymlink(file)) stack.add(file)
-            } else {
-                total += file.length().coerceAtLeast(0L)
-            }
-        }
-    }
-    return total
-}
+private fun directorySize(root: File): Long = NativeFileIndex.measure(root, 0, 0L, null).bytes

@@ -65,13 +65,12 @@ interface TaskManagerCallbacks {
     fun onNewTask()
     fun onBringToFront(pid: Int, name: String)
     fun onEndProcess(pid: Int, name: String)
-    fun getProcessorAffinity(pid: Int, reportedMask: Int): Int
     fun onProcessorAffinityChanged(pid: Int, affinityMask: Int)
 }
 
 // Plain observable holder, not a data class — TaskManagerSidebar.java mutates these
 // properties directly (they compile to normal getX()/setX() from Java) on every timer
-// tick / onGetProcessInfo callback, and Compose recomposes whatever actually changed.
+// tick or complete process snapshot, and Compose recomposes whatever actually changed.
 class TaskManagerPanelState {
     var cpuLabel: String by mutableStateOf("--%")
     var memoryLabel: String by mutableStateOf("-- / --")
@@ -273,7 +272,7 @@ private fun ProcessRow(row: ProcessRowData, callbacks: TaskManagerCallbacks, run
                     label = stringResource(R.string.processor_affinity),
                     leadingIcon = { Icon(TablerIcons.Cpu, null) },
                     onClick = {
-                        affinityMask = callbacks.getProcessorAffinity(row.pid, row.affinityMask)
+                        affinityMask = row.affinityMask
                         menuExpanded = false
                         affinityExpanded = true
                     }

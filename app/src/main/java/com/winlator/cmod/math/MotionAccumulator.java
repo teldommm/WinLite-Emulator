@@ -1,44 +1,55 @@
 package com.winlator.cmod.math;
 
-/**
- * Turns fractional cursor deltas into whole-pixel steps without losing the remainder.
- *
- * Every speed path used to round each event on its own (roundPoint = away from zero, or a
- * plain (int) cast). Rounding away from zero made any slow movement at least 1 px per event,
- * so speeds below 100% did nothing for fine motion; truncation did the opposite and turned
- * small stick deflections into a dead zone. Carrying the remainder to the next event makes the
- * output equal to the scaled input over time, so the number on the slider is the real speed.
- *
- * Not thread-safe: use one instance per input source, from one thread.
- */
-public final class MotionAccumulator {
-    private float remainderX;
-    private float remainderY;
-    private int stepX;
-    private int stepY;
+import java.util.Arrays;
 
-    /** Adds a fractional delta; read the whole-pixel result with {@link #x()} / {@link #y()}. */
-    public void add(float dx, float dy) {
-        remainderX += dx;
-        remainderY += dy;
-        // (int) truncates toward zero, so the remainder keeps its sign and stays within (-1, 1).
-        stepX = (int) remainderX;
-        stepY = (int) remainderY;
-        remainderX -= stepX;
-        remainderY -= stepY;
+/** One instance per source, confined to its input thread. */
+public class MotionAccumulator {
+    private final float[] state = new float[3]; // fractional X/Y and smoothed speed
+    private long pixels;
+    private static volatile Profile active;
+
+    /** One foreground session. No input coordinates are retained. */
+    public static final class Profile {
+        private final long[] samples = new long[4096];
+        private long calls;
+
+        public void start() { active = this; }
+
+        private synchronized void record(long ns) {
+            if (active == this) samples[(int)(calls++ % samples.length)] = ns;
+        }
+
+        public synchronized String finish() {
+            if (active == this) active = null;
+            int n = (int)Math.min(calls, samples.length);
+            long[] times = Arrays.copyOf(samples, n);
+            Arrays.sort(times);
+            String result = "MotionJNI calls=" + calls + " recent=" + n;
+            if (n > 0) {
+                for (int p : new int[]{50, 95, 99})
+                    result += " p" + p + "_ns=" + times[(n*p-1)/100];
+            }
+            calls = 0;
+            return result;
+        }
     }
 
-    public int x() {
-        return stepX;
+    public final void add(float dx, float dy) {
+        move(dx, dy, 0, 0, 0, 0);
     }
 
-    public int y() {
-        return stepY;
+    final void move(float dx, float dy, float rawX, float rawY, float dt, float density) {
+        Profile profile = active;
+        long start = profile == null ? 0 : System.nanoTime();
+        pixels = NativeInput.motion(state, dx, dy, rawX, rawY, dt, density);
+        if (profile != null) profile.record(System.nanoTime() - start);
     }
 
-    /** Drops the carried remainder; call when a gesture starts or the source goes idle. */
-    public void reset() {
-        remainderX = remainderY = 0;
-        stepX = stepY = 0;
+    public final int x() { return (int)(pixels >> 32); }
+    public final int y() { return (int)pixels; }
+
+    public final void reset() {
+        state[0] = state[1] = state[2] = 0;
+        pixels = 0;
     }
 }
